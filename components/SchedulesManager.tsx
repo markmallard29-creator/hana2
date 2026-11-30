@@ -3,6 +3,7 @@
 import { CalendarClock, Loader2, Pause, Pencil, Play, Plus, Trash2, Zap } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { DAYS, describeCadence, formatRunTime, type Cadence, type Freq } from "@/lib/cadence";
+import { listEmails, MAX_SCHEDULE_RECIPIENTS, splitEmails } from "@/lib/format";
 import type { Recipe, ScheduleRow } from "@/lib/db";
 import { DEFAULT_SETTINGS, REGIONS, SEARCH_ENGINES, THEMES, TONES, type SearchOptions, type Tone } from "@/lib/types";
 import { Button, Card, Input, Label, Notice, Select, Textarea, api, cx } from "./ui";
@@ -170,7 +171,7 @@ export function SchedulesManager({
                         label="Run now (emails you an edition straight away)"
                         disabled={!!r.running_since || busy === r.id}
                         onClick={() =>
-                          act(r.id, () => api(`/api/schedules/${r.id}/run`, {}), `Running "${r.name}" now. It'll email ${r.recipient} in a minute or two.`)
+                          act(r.id, () => api(`/api/schedules/${r.id}/run`, {}), `Running "${r.name}" now. It'll email ${listEmails(splitEmails(r.recipient).valid)} in a minute or two.`)
                         }
                         icon={<Zap className="h-4 w-4" />}
                       />
@@ -234,7 +235,7 @@ function ScheduleForm({
     setErr(null);
     try {
       await api("/api/schedules", form);
-      onSaved(`${form.id ? "Updated" : "Created"} "${form.name || s.topic}": ${describeCadence(form.cadence).toLowerCase()}, emailed to ${form.recipient}.`);
+      onSaved(`${form.id ? "Updated" : "Created"} "${form.name || s.topic}": ${describeCadence(form.cadence).toLowerCase()}, emailed to ${listEmails(splitEmails(form.recipient).valid)}.`);
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -267,7 +268,18 @@ function ScheduleForm({
           <Label htmlFor="s-to" className="text-[15px]">
             Email it to
           </Label>
-          <Input id="s-to" type="email" value={form.recipient} onChange={(e) => setForm({ ...form, recipient: e.target.value })} />
+          <Input
+            id="s-to"
+            type="text"
+            inputMode="email"
+            autoComplete="off"
+            placeholder="you@example.com, colleague@example.com"
+            value={form.recipient}
+            onChange={(e) => setForm({ ...form, recipient: e.target.value })}
+          />
+          <p className="mt-1 text-xs text-gray-500">
+            Separate several addresses with commas (up to {MAX_SCHEDULE_RECIPIENTS}). Each person gets their own copy and can't see the others. The first address also gets a note if an edition can't be built.
+          </p>
         </div>
 
         <div>
