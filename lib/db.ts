@@ -149,6 +149,14 @@ async function db() {
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
           )`,
+          `CREATE TABLE IF NOT EXISTS schedule_recipients (
+            schedule_id TEXT NOT NULL,
+            email TEXT NOT NULL COLLATE NOCASE,
+            token TEXT NOT NULL UNIQUE,
+            unsubscribed_at TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            PRIMARY KEY (schedule_id, email)
+          )`,
           `CREATE INDEX IF NOT EXISTS usage_by_edition ON usage_events (edition_id)`,
           `CREATE INDEX IF NOT EXISTS usage_by_time ON usage_events (created_at)`,
         ],
@@ -298,13 +306,21 @@ export async function removeSubscriber(id: string) {
   await c.execute({ sql: "DELETE FROM subscribers WHERE id = ?", args: [id] });
 }
 
+/** Looks up a list subscriber's token, or else a scheduled-edition recipient's. */
 export async function subscriberByToken(token: string) {
   const c = await db();
-  const r = await c.execute({
+  let r = await c.execute({
     sql: `SELECT s.email, s.unsubscribed_at, l.name AS list_name FROM subscribers s
           JOIN lists l ON l.id = s.list_id WHERE s.token = ?`,
     args: [token],
   });
+  if (!r.rows[0]) {
+    r = await c.execute({
+      sql: `SELECT r.email, r.unsubscribed_at, COALESCE(sc.name, 'this newsletter') AS list_name
+            FROM schedule_recipients r LEFT JOIN schedules sc ON sc.id = r.schedule_id WHERE r.token = ?`,
+      args: [token],
+    });
+  }
   const x = r.rows[0];
   return x
     ? { email: String(x.email), listName: String(x.list_name), unsubscribed: x.unsubscribed_at != null }
@@ -313,12 +329,15 @@ export async function subscriberByToken(token: string) {
 
 export async function unsubscribeByToken(token: string) {
   const c = await db();
-  const r = await c.execute({
-    sql: `UPDATE subscribers SET unsubscribed_at = COALESCE(unsubscribed_at, datetime('now'))
-          WHERE token = ? RETURNING email`,
-    args: [token],
-  });
-  return r.rows[0] ? String(r.rows[0].email) : null;
+  for (const table of ["subscribers", "schedule_recipients"]) {
+    const r = await c.execute({
+      sql: `UPDATE ${table} SET unsubscribed_at = COALESCE(unsubscribed_at, datetime('now'))
+            WHERE token = ? RETURNING email`,
+      args: [token],
+    });
+    if (r.rows[0]) return String(r.rows[0].email);
+  }
+  return null;
 }
 
 // ---------- Newsletters ----------
@@ -566,6 +585,8 @@ export interface ScheduleRow {
   last_message: string | null;
   last_newsletter_id: string | null;
   running_since: string | null;
+  /** Addresses on this schedule that used its unsubscribe link (filled by listSchedules). */
+  optedOut?: string[];
 }
 
 function toSchedule(x: Record<string, unknown>): ScheduleRow {
@@ -588,7 +609,43 @@ function toSchedule(x: Record<string, unknown>): ScheduleRow {
 export async function listSchedules(): Promise<ScheduleRow[]> {
   const c = await db();
   const r = await c.execute("SELECT * FROM schedules ORDER BY created_at");
-  return r.rows.map((x) => toSchedule(x as unknown as Record<string, unknown>));
+  const out = await c.execute("SELECT schedule_id, email FROM schedule_recipients WHERE unsubscribed_at IS NOT NULL");
+  return r.rows.map((x) => {
+    const row = toSchedule(x as unknown as Record<string, unknown>);
+    row.optedOut = out.rows.filter((o) => String(o.schedule_id) === row.id).map((o) => String(o.email));
+    return row;
+  });
+}
+
+/**
+ * Unsubscribe tokens for a schedule's readers, created the first time each address is sent to.
+ * An address that unsubscribed stays unsubscribed even if it's typed into the schedule again.
+ */
+export async function scheduleRecipientTokens(scheduleId: string, emails: string[]) {
+  const c = await db();
+  const out = new Map<string, { token: string; unsubscribed: boolean }>();
+  for (const email of emails) {
+    await c.execute({
+      sql: `INSERT INTO schedule_recipients (schedule_id, email, token) VALUES (?, ?, ?)
+            ON CONFLICT (schedule_id, email) DO NOTHING`,
+      args: [scheduleId, email, randomBytes(18).toString("base64url")],
+    });
+    const r = await c.execute({
+      sql: "SELECT token, unsubscribed_at FROM schedule_recipients WHERE schedule_id = ? AND email = ?",
+      args: [scheduleId, email],
+    });
+    out.set(email, { token: String(r.rows[0].token), unsubscribed: r.rows[0].unsubscribed_at != null });
+  }
+  return out;
+}
+
+export async function scheduleOptOuts(scheduleId: string) {
+  const c = await db();
+  const r = await c.execute({
+    sql: "SELECT email FROM schedule_recipients WHERE schedule_id = ? AND unsubscribed_at IS NOT NULL",
+    args: [scheduleId],
+  });
+  return r.rows.map((x) => String(x.email));
 }
 
 export async function getSchedule(id: string) {
@@ -622,6 +679,7 @@ export async function saveSchedule(s: {
 export async function deleteSchedule(id: string) {
   const c = await db();
   await c.execute({ sql: "DELETE FROM schedules WHERE id = ?", args: [id] });
+  await c.execute({ sql: "DELETE FROM schedule_recipients WHERE schedule_id = ?", args: [id] });
 }
 
 /** A run counts as stuck (and can be retried) after this long. */

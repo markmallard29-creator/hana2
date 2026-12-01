@@ -2,7 +2,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { Resend } from "resend";
 import { config, demoResearch as demoMode, demoSend } from "./config";
-import { saveDraft, type ScheduleRow } from "./db";
+import { saveDraft, scheduleRecipientTokens, type ScheduleRow } from "./db";
 import { demoArticleFromUrl, demoCompose, demoResearch, demoSummarise } from "./demo";
 import { renderEmail } from "./email";
 import { listEmails, splitEmails } from "./format";
@@ -13,10 +13,14 @@ import { recordUsage, withEdition } from "./usage";
 
 /**
  * One unattended edition: the same six steps as the wizard, with no one checking it.
- * The result goes to the schedule's recipients (up to 20 addresses, each sent its own copy
- * so nobody sees the others' addresses), never to a list, and is saved as a draft so it can
- * be edited, copied into beehiiv or sent on from HANA. "No edition" and failure notes go to
- * the first address only.
+ * The result goes to the schedule's addresses (up to 20, each sent its own copy so nobody sees
+ * the others), never to a list, and is saved as a draft so it can be edited, copied into beehiiv
+ * or sent on from HANA.
+ *
+ * The editor (TEST_EMAIL, or the first address if that isn't set) gets the copy with the
+ * "Open in HANA" banner, plus any "no edition" or failure notes, even when they aren't on the
+ * schedule. Everyone else is a reader: a clean edition with an unsubscribe link and
+ * List-Unsubscribe headers, and nothing at all once they've unsubscribed.
  */
 
 export interface RunResult {
@@ -27,20 +31,31 @@ export interface RunResult {
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-/** Sends each address its own copy: one Resend batch call, so the rate limit isn't an issue. */
-async function sendEmail(to: string[], subject: string, html: string, kind: string) {
-  if (!to.length) throw new Error("Resend: no recipient address on this schedule");
+interface Message {
+  to: string;
+  html: string;
+  headers?: Record<string, string>;
+}
+
+/** Each address gets its own copy, in one Resend batch call so the rate limit isn't an issue. */
+async function sendEmails(messages: Message[], subject: string, kind: string) {
+  if (!messages.length) return;
   if (demoSend) {
-    console.log(`[demo send] ${kind} to ${to.join(", ")}: ${subject}`);
+    console.log(`[demo send] ${kind} to ${messages.map((m) => m.to).join(", ")}: ${subject}`);
     return;
   }
   const resend = new Resend(config.resendKey);
-  const one = (addr: string) => ({ from: config.emailFrom, to: addr, subject, html, replyTo: config.emailReplyTo || undefined });
+  const one = (m: Message) => ({ from: config.emailFrom, to: m.to, subject, html: m.html, headers: m.headers, replyTo: config.emailReplyTo || undefined });
   const { error } =
-    to.length === 1 ? await resend.emails.send(one(to[0])) : await resend.batch.send(to.map(one));
+    messages.length === 1 ? await resend.emails.send(one(messages[0])) : await resend.batch.send(messages.map(one));
   if (error) throw new Error(`Resend: ${error.message}`);
   const per = resendEmailUsd();
-  await recordUsage({ provider: "resend", kind, units: to.length, unitLabel: "emails", costUsd: per == null ? null : per * to.length });
+  await recordUsage({ provider: "resend", kind, units: messages.length, unitLabel: "emails", costUsd: per == null ? null : per * messages.length });
+}
+
+/** A note to the editor only. */
+async function sendNote(to: string | undefined, subject: string, html: string) {
+  if (to) await sendEmails([{ to, html }], subject, "schedule notice");
 }
 
 /** Plain note for runs that didn't produce an edition. */
@@ -82,7 +97,7 @@ export async function runScheduledEdition(sch: ScheduleRow): Promise<RunResult> 
   const s = sch.recipe.settings;
   const settingsUrl = `${config.appUrl}/schedules`;
   const recipients = splitEmails(sch.recipient).valid;
-  const owner = recipients.slice(0, 1); // gets the "no edition" and failure notes
+  const editor = (config.testEmail ? splitEmails(config.testEmail).valid[0] : undefined) ?? recipients[0];
 
   return withEdition(newsletterId, async () => {
     try {
@@ -99,11 +114,10 @@ export async function runScheduledEdition(sch: ScheduleRow): Promise<RunResult> 
       const needed = Math.min(3, s.numArticles);
       if (articles.length < needed) {
         const msg = `Only found ${articles.length} good article${articles.length === 1 ? "" : "s"} in the last ${s.daysBack} day${s.daysBack === 1 ? "" : "s"} (needs at least ${needed}), so nothing was sent.`;
-        await sendEmail(
-          owner,
+        await sendNote(
+          editor,
           `HANA: no edition this time for "${sch.name}"`,
           noticeHtml(`No edition this time: ${sch.name}`, `${msg} Try more days back or a broader topic.`, { href: settingsUrl, text: "Edit the schedule" }),
-          "schedule notice",
         );
         return { status: "skipped" as const, message: msg, newsletterId: null };
       }
@@ -130,9 +144,9 @@ export async function runScheduledEdition(sch: ScheduleRow): Promise<RunResult> 
       };
       await saveDraft(draft);
 
-      // 5. Email it to the schedule's recipient
+      // 5. Email it: the editor's copy has the banner; readers get a clean copy they can unsubscribe from
       const open = `${config.appUrl}/new?id=${newsletterId}`;
-      const html = renderEmail({
+      const base = {
         title: draft.title,
         intro: draft.intro,
         execSummary: draft.execSummary,
@@ -140,27 +154,54 @@ export async function runScheduledEdition(sch: ScheduleRow): Promise<RunResult> 
         themeId: draft.themeId,
         editionLabel: draft.editionLabel,
         senderAddress: config.senderAddress,
-        notice: { text: `Your scheduled HANA edition (${sch.name}). Review, edit or copy it into beehiiv:`, href: open, linkText: "Open in HANA" },
-      });
-      await sendEmail(recipients, draft.subject, html, "scheduled email");
+      };
+      const readers = recipients.filter((r) => r !== editor);
+      const tokens = await scheduleRecipientTokens(sch.id, readers);
+      const messages: Message[] = [];
+      if (recipients.includes(editor!)) {
+        messages.push({
+          to: editor!,
+          html: renderEmail({ ...base, notice: { text: `Your scheduled HANA edition (${sch.name}). Review, edit or copy it into beehiiv:`, href: open, linkText: "Open in HANA" } }),
+        });
+      }
+      const optedOut: string[] = [];
+      for (const r of readers) {
+        const t = tokens.get(r)!;
+        if (t.unsubscribed) {
+          optedOut.push(r);
+          continue;
+        }
+        messages.push({
+          to: r,
+          html: renderEmail({ ...base, listName: sch.name, unsubscribeUrl: `${config.appUrl}/unsubscribe/${t.token}` }),
+          headers: {
+            "List-Unsubscribe": `<${config.appUrl}/api/unsubscribe?token=${t.token}>`,
+            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+          },
+        });
+      }
+      if (!messages.length) {
+        const msg = `Everyone on this schedule has unsubscribed (${listEmails(optedOut)}), so nothing was sent.`;
+        return { status: "skipped" as const, message: msg, newsletterId };
+      }
+      await sendEmails(messages, draft.subject, "scheduled email");
       return {
         status: "sent" as const,
-        message: `Sent ${articles.length} articles to ${listEmails(recipients)}`,
+        message: `Sent ${articles.length} articles to ${listEmails(messages.map((m) => m.to))}${optedOut.length ? ` (not ${listEmails(optedOut)}: unsubscribed)` : ""}`,
         newsletterId,
       };
     } catch (e) {
       const msg = (e as Error).message || "Unknown error";
       console.error(`[schedule ${sch.id}]`, msg);
-      // Tell the first recipient, unless it's the email itself that's failing.
+      // Tell the editor, unless it's the email itself that's failing.
       if (!/^Resend:/.test(msg)) {
-        await sendEmail(
-          owner,
+        await sendNote(
+          editor,
           `HANA: scheduled edition failed for "${sch.name}"`,
           noticeHtml(`Scheduled edition failed: ${sch.name}`, `HANA couldn't build this edition: ${msg}. It will try again at the next scheduled time.`, {
             href: settingsUrl,
             text: "Open schedules",
           }),
-          "schedule notice",
         ).catch(() => {});
       }
       return { status: "failed" as const, message: msg, newsletterId: null };

@@ -83,6 +83,7 @@ export function SchedulesManager({
           form={form}
           setForm={setForm}
           search={search}
+          editor={defaultRecipient}
           onCancel={() => setForm(null)}
           onSaved={async (text) => {
             setForm(null);
@@ -124,6 +125,9 @@ export function SchedulesManager({
                     <div className="text-sm text-gray-500">
                       {describeCadence(r.cadence)} · to {r.recipient}
                     </div>
+                    {r.optedOut && r.optedOut.length > 0 && (
+                      <div className="text-xs text-amber-700">Unsubscribed: {r.optedOut.join(", ")}</div>
+                    )}
                     <div className="text-xs text-gray-400">
                       {r.recipe.settings.numArticles} articles from the last {r.recipe.settings.daysBack} days
                       {r.recipe.settings.search ? ` · ${r.recipe.settings.search === "exa" ? "Exa" : "Tavily"}` : ""}
@@ -215,12 +219,14 @@ function ScheduleForm({
   form,
   setForm,
   search,
+  editor,
   onCancel,
   onSaved,
 }: {
   form: FormState;
   setForm: (f: FormState) => void;
   search: SearchOptions;
+  editor: string;
   onCancel: () => void;
   onSaved: (msg: string) => void;
 }) {
@@ -234,8 +240,13 @@ function ScheduleForm({
     setSaving(true);
     setErr(null);
     try {
-      await api("/api/schedules", form);
-      onSaved(`${form.id ? "Updated" : "Created"} "${form.name || s.topic}": ${describeCadence(form.cadence).toLowerCase()}, emailed to ${listEmails(splitEmails(form.recipient).valid)}.`);
+      const r = await api<{ id: string; optedOut?: string[] }>("/api/schedules", form);
+      const gone = r.optedOut ?? [];
+      const to = splitEmails(form.recipient).valid.filter((e) => !gone.includes(e));
+      onSaved(
+        `${form.id ? "Updated" : "Created"} "${form.name || s.topic}": ${describeCadence(form.cadence).toLowerCase()}, emailed to ${listEmails(to) || "nobody"}.` +
+          (gone.length ? ` ${listEmails(gone)} unsubscribed, so won't be sent it.` : ""),
+      );
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -278,7 +289,10 @@ function ScheduleForm({
             onChange={(e) => setForm({ ...form, recipient: e.target.value })}
           />
           <p className="mt-1 text-xs text-gray-500">
-            Separate several addresses with commas (up to {MAX_SCHEDULE_RECIPIENTS}). Each person gets their own copy and can't see the others. The first address also gets a note if an edition can't be built.
+            Separate several addresses with commas (up to {MAX_SCHEDULE_RECIPIENTS}). Each person gets their own copy and can&apos;t see the others.{" "}
+            {editor
+              ? `${editor} gets your editor's copy with an "Open in HANA" link, plus a note if an edition can't be built. Everyone else gets a clean edition with an unsubscribe link.`
+              : "The first address gets the editor's copy with an \"Open in HANA\" link. Everyone else gets a clean edition with an unsubscribe link."}
           </p>
         </div>
 

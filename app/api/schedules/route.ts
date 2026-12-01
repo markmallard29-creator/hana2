@@ -1,6 +1,6 @@
 import { fail, ok, route } from "@/lib/api";
 import { nextRun, validCadence, type Cadence } from "@/lib/cadence";
-import { listSchedules, saveSchedule, type Recipe } from "@/lib/db";
+import { listSchedules, saveSchedule, scheduleOptOuts, type Recipe } from "@/lib/db";
 import { MAX_SCHEDULE_RECIPIENTS, splitEmails } from "@/lib/format";
 
 export const GET = route(async () => ok({ schedules: await listSchedules() }));
@@ -35,5 +35,6 @@ export const POST = route(async (req: Request) => {
     enabled,
     next_run_at: enabled ? nextRun(b.cadence).toISOString() : null,
   });
-  return ok({ id });
+  const out = await scheduleOptOuts(id);
+  return ok({ id, optedOut: to.valid.filter((e) => out.includes(e)) });
 });

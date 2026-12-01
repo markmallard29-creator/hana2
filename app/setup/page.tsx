@@ -82,6 +82,14 @@ export default async function Setup() {
       need: "for unsubscribe links",
       note: /localhost/.test(appUrl) ? "Set to this site's public address, e.g. https://hana.onrender.com" : `${appUrl}${has("APP_URL") ? "" : " (detected automatically)"}`,
     },
+    {
+      name: "TEST_EMAIL (your address)",
+      ok: has("TEST_EMAIL"),
+      need: "recommended",
+      note: has("TEST_EMAIL")
+        ? "Gets test sends and the editor's copy of scheduled editions, plus their problem notes"
+        : "Not set, so a schedule's first address is treated as the editor: they get the \"Open in HANA\" copy and problem notes",
+    },
     { name: "APP_PASSWORD", ok: has("APP_PASSWORD"), need: "recommended", note: has("APP_PASSWORD") ? "Login is on" : "Anyone with the link can use the app" },
     { name: "SENDER_ADDRESS", ok: has("SENDER_ADDRESS"), need: "recommended", note: "Postal address in the email footer (PECR / CAN-SPAM)" },
   ];
