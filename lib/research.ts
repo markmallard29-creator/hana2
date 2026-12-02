@@ -87,7 +87,56 @@ interface Candidate extends SearchHit {
 
 export type Progress = (msg: string) => void;
 
-export async function gatherCandidates(s: Settings, excludeUrls: string[] = [], progress: Progress = () => {}): Promise<Candidate[]> {
+/** What happened to the search results, so "found nothing" can say why. */
+export interface ResearchStats {
+  engine: SearchEngine | null;
+  searches: number;
+  failed: number;
+  failure: string | null;
+  results: number;
+  duplicates: number;
+  notArticles: number;
+  short: number;
+  tooOld: number;
+  wrongPlace: number;
+  samePublication: number;
+  kept: number;
+}
+
+export function newStats(): ResearchStats {
+  return { engine: null, searches: 0, failed: 0, failure: null, results: 0, duplicates: 0, notArticles: 0, short: 0, tooOld: 0, wrongPlace: 0, samePublication: 0, kept: 0 };
+}
+
+/** One or two sentences on why research came back short, with the most likely fix. */
+export function explainShortfall(st: ResearchStats, s: Pick<Settings, "daysBack">, want: number) {
+  const name = st.engine === "exa" ? "Exa" : "Tavily";
+  if (!st.searches) return "";
+  const days = `${s.daysBack} day${s.daysBack === 1 ? "" : "s"}`;
+  if (st.failed === st.searches) return `${name} searches failed: ${st.failure ?? "unknown error"}.`;
+  const parts = [
+    st.tooOld && `${st.tooOld} older than ${days}`,
+    st.short && `${st.short} too short (under ${MIN_WORDS} words) or paywalled`,
+    st.duplicates && `${st.duplicates} duplicates`,
+    st.wrongPlace && `${st.wrongPlace} about the wrong place or off-topic`,
+    st.samePublication && `${st.samePublication} over the limit of 2 per publication`,
+    st.notArticles && `${st.notArticles} not articles (section pages, social media)`,
+  ].filter(Boolean);
+  let msg = `${name} ran ${st.searches} searches and returned ${st.results} result${st.results === 1 ? "" : "s"}`;
+  msg += st.results ? `; ${st.kept} made it${parts.length ? ` (${parts.join(", ")})` : ""}.` : ".";
+  if (st.failed) msg += ` ${st.failed} of the searches failed (${st.failure}).`;
+  const tips: string[] = [];
+  if (!st.results || st.tooOld >= Math.max(1, st.results / 3)) tips.push(`try more days back (${s.daysBack < 3 ? 3 : s.daysBack < 7 ? 7 : 14})`);
+  if (st.samePublication > 2) tips.push("add more favourite sources");
+  if (!st.results) tips.push("or a broader topic");
+  return tips.length && st.kept < want ? `${msg} To find more, ${tips.join(", ")}.` : msg;
+}
+
+export async function gatherCandidates(
+  s: Settings,
+  excludeUrls: string[] = [],
+  progress: Progress = () => {},
+  st: ResearchStats = newStats(),
+): Promise<Candidate[]> {
   const engine = resolveSearch(s.search);
   const provider = providerFor(engine);
   const region = regionOf(s);
@@ -110,6 +159,10 @@ export async function gatherCandidates(s: Settings, excludeUrls: string[] = [], 
     ],
   );
   const failures = results.filter((r) => r.status === "rejected");
+  st.engine = engine;
+  st.searches += results.length;
+  st.failed += failures.length;
+  if (failures.length) st.failure = String((failures[0] as PromiseRejectedResult).reason?.message ?? "unknown error").slice(0, 200);
   if (failures.length === results.length) {
     throw new Error(`Search failed: ${(failures[0] as PromiseRejectedResult).reason?.message ?? "unknown error"}`);
   }
@@ -120,16 +173,29 @@ export async function gatherCandidates(s: Settings, excludeUrls: string[] = [], 
   for (const r of results) {
     if (r.status !== "fulfilled") continue;
     for (const h of r.value) {
+      st.results++;
       const key = canonical(h.url);
       const tkey = h.title.toLowerCase().replace(/\W+/g, " ").trim().slice(0, 80);
       const dom = domainOf(h.url);
-      if (EXCLUDE_DOMAINS.some((x) => dom === x || dom.endsWith(`.${x}`))) continue;
-      if (seen.has(key) || titles.has(tkey) || !looksLikeArticle(h.url)) continue;
+      if (EXCLUDE_DOMAINS.some((x) => dom === x || dom.endsWith(`.${x}`)) || !looksLikeArticle(h.url)) {
+        st.notArticles++;
+        continue;
+      }
+      if (seen.has(key) || titles.has(tkey)) {
+        st.duplicates++;
+        continue;
+      }
       const words = wordCount(h.rawContent);
-      if (h.rawContent && words < MIN_WORDS) continue;
+      if (h.rawContent && words < MIN_WORDS) {
+        st.short++;
+        continue;
+      }
       const pub = normaliseDate(h.publishedAt);
       // Tavily keeps undated results; drop only those we can see are out of range (1 day grace).
-      if (pub && new Date(pub).getTime() < start.getTime() - 86400_000) continue;
+      if (pub && new Date(pub).getTime() < start.getTime() - 86400_000) {
+        st.tooOld++;
+        continue;
+      }
       seen.add(key);
       titles.add(tkey);
       out.push({ ...h, publishedAt: pub, id: String(out.length + 1), words });
@@ -232,11 +298,14 @@ export async function research(
   progress: Progress = () => {},
   /** Articles already in the edition: they count towards the 2-per-publication limit (for top-ups). */
   alreadyIn: string[] = [],
+  /** Filled in with what happened to the results (for explaining a shortfall). */
+  st: ResearchStats = newStats(),
 ): Promise<Article[]> {
-  const cands = await gatherCandidates(s, excludeUrls, progress);
+  const cands = await gatherCandidates(s, excludeUrls, progress, st);
   if (!cands.length) return [];
   progress(`Picking the best ${want} of ${cands.length} candidates…`);
   const ranked = await rankCandidates(s, cands, want);
+  st.wrongPlace += cands.length - ranked.length;
   progress("Reading the chosen articles…");
   const start = Date.now() - (s.daysBack + 1) * 86400_000;
 
@@ -254,12 +323,22 @@ export async function research(
     for (const a of arts) {
       if (out.length >= want) break;
       a.via = resolveSearch(s.search) ?? undefined;
-      if (a.publishedAt && new Date(a.publishedAt).getTime() < start) continue; // page says it's older
-      if (a.wordCount && a.wordCount < MIN_WORDS) continue;
+      if (a.publishedAt && new Date(a.publishedAt).getTime() < start) {
+        st.tooOld++; // the page itself says it's older
+        continue;
+      }
+      if (a.wordCount && a.wordCount < MIN_WORDS) {
+        st.short++;
+        continue;
+      }
       const d = domainOf(a.url);
-      if ((perDomain.get(d) ?? 0) >= 2) continue;
+      if ((perDomain.get(d) ?? 0) >= 2) {
+        st.samePublication++;
+        continue;
+      }
       perDomain.set(d, (perDomain.get(d) ?? 0) + 1);
       out.push(a);
+      st.kept++;
     }
   }
   return out;

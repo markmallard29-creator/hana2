@@ -49,7 +49,7 @@ export function Wizard({ initial, testEmail, search }: { initial: Draft | null; 
   const [phase, setPhase] = useState<string | null>(null); // progress label on step 2
   const [error, setError] = useState<string | null>(null);
   /** Tavily found fewer than asked for and Exa is available: offer to fill the gap. */
-  const [shortfall, setShortfall] = useState<{ have: number; want: number } | null>(null);
+  const [shortfall, setShortfall] = useState<{ have: number; want: number; note: string } | null>(null);
   const [sentCount, setSentCount] = useState<number | null>(null);
   const lastResearch = useRef<string | null>(initial?.articles.length ? researchKey(initial.settings) : null);
   const draftRef = useRef(draft);
@@ -214,7 +214,7 @@ export function Wizard({ initial, testEmail, search }: { initial: Draft | null; 
       .filter((u) => /^https?:\/\//i.test(u));
     try {
       const [found, ...custom] = await Promise.all([
-        apiStream<{ articles: Article[] }>("/api/research", { settings: s, excludeUrls: urls }, (o) => {
+        apiStream<{ articles: Article[]; note?: string }>("/api/research", { settings: s, excludeUrls: urls }, (o) => {
           if (typeof o.progress === "string") setPhase(o.progress);
         }),
         ...urls.map((url) =>
@@ -227,17 +227,21 @@ export function Wizard({ initial, testEmail, search }: { initial: Draft | null; 
       const customOk = custom.filter((c): c is Article => !("error" in c));
       const customErr = custom.filter((c): c is { error: string } => "error" in c).map((c) => c.error);
       const all = [...customOk, ...found.articles];
-      if (!all.length) {
-        setError("No articles found for that topic and time window. Try a broader topic or more days back.");
-      } else if (customErr.length) {
+      // Why it came back short (from the server), e.g. "Tavily returned 40 results; 2 made it (35 older than 1 day…)".
+      const note = found.note ? ` ${found.note}` : "";
+      const engine = s.search ?? search?.default;
+      const canTopUp = engine === "tavily" && !!search?.available.exa && !search.demo;
+      if (customErr.length) {
         setError(`Couldn't add: ${customErr.join("; ")}`);
-      } else if (found.articles.length < s.numArticles) {
-        const engine = s.search ?? search?.default;
-        if (engine === "tavily" && search?.available.exa && !search.demo) {
-          setShortfall({ have: found.articles.length, want: s.numArticles });
-        } else {
-          setError(`Only found ${found.articles.length} good articles in the last ${s.daysBack} days. Try more days back for more.`);
-        }
+      } else if (found.articles.length < s.numArticles && !canTopUp) {
+        setError(
+          all.length
+            ? `Only found ${found.articles.length} good articles in the last ${s.daysBack} days.${note || " Try more days back for more."}`
+            : `No articles found.${note || " Try a broader topic or more days back."}`,
+        );
+      }
+      if (found.articles.length < s.numArticles && canTopUp) {
+        setShortfall({ have: found.articles.length, want: s.numArticles, note: found.note ?? "" });
       }
       lastResearch.current = researchKey(s);
       update({ articles: all });
@@ -257,7 +261,7 @@ export function Wizard({ initial, testEmail, search }: { initial: Draft | null; 
     setError(null);
     setPhase(`Asking Exa for ${need} more…`);
     try {
-      const { articles } = await apiStream<{ articles: Article[] }>(
+      const { articles, note } = await apiStream<{ articles: Article[]; note?: string }>(
         "/api/research",
         { settings: { ...d.settings, search: "exa" }, excludeUrls: d.articles.map((x) => x.url), count: need, topUp: true },
         (o) => {
@@ -272,7 +276,7 @@ export function Wizard({ initial, testEmail, search }: { initial: Draft | null; 
         setError(
           articles.length
             ? `Exa found ${articles.length} more, so you have ${shortfall.have + articles.length} of ${shortfall.want}. Try more days back for the rest.`
-            : `Exa didn't find any more either. Try more days back or a broader topic.`,
+            : `Exa didn't find any more either.${note ? ` ${note}` : " Try more days back or a broader topic."}`,
         );
       }
     } catch (e) {
@@ -377,14 +381,17 @@ export function Wizard({ initial, testEmail, search }: { initial: Draft | null; 
             <Notice tone="warn">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <span>
-                  Tavily found {shortfall.have} of the {shortfall.want} articles you asked for. Exa often finds more.
+                  {shortfall.have
+                    ? `Tavily found ${shortfall.have} of the ${shortfall.want} articles you asked for. Exa often finds more.`
+                    : "Tavily didn't find any articles this time. Exa often does."}
+                  {shortfall.note && <span className="mt-1 block text-sm text-gray-600">{shortfall.note}</span>}
                 </span>
                 <span className="flex items-center gap-3">
                   <button type="button" className="text-sm text-gray-600 underline hover:text-gray-900" onClick={() => setShortfall(null)}>
-                    Keep {shortfall.have}
+                    {shortfall.have ? `Keep ${shortfall.have}` : "Not now"}
                   </button>
                   <Button size="sm" onClick={() => void topUpFromExa()}>
-                    Fill the other {shortfall.want - shortfall.have} from Exa
+                    {shortfall.have ? `Fill the other ${shortfall.want - shortfall.have} from Exa` : `Find ${shortfall.want} with Exa`}
                   </Button>
                 </span>
               </div>

@@ -1,7 +1,7 @@
 import { demoResearch as demoMode } from "@/lib/config";
 import { demoResearch } from "@/lib/demo";
 import { fail, route } from "@/lib/api";
-import { research } from "@/lib/research";
+import { explainShortfall, newStats, research } from "@/lib/research";
 import { allowanceProblem } from "@/lib/team";
 import type { Settings } from "@/lib/types";
 
@@ -37,10 +37,12 @@ export const POST = route(async (req: Request) => {
       const beat = setInterval(() => send({ ping: 1 }), 10_000);
       try {
         send({ progress: "Starting research…" });
+        const st = newStats();
         const articles = demoMode
           ? await demoResearch(s, excludeUrls, want)
-          : await research(s, excludeUrls, want, (m) => send({ progress: m }), topUp ? excludeUrls : []);
-        send({ articles, demo: demoMode });
+          : await research(s, excludeUrls, want, (m) => send({ progress: m }), topUp ? excludeUrls : [], st);
+        if (articles.length < want) console.warn("[research] short:", JSON.stringify({ topic: s.topic, daysBack: s.daysBack, want, ...st }));
+        send({ articles, demo: demoMode, note: articles.length < want ? explainShortfall(st, s, want) : "" });
       } catch (e) {
         console.error("[research]", e);
         send({ error: (e as Error).message || "Research failed" });

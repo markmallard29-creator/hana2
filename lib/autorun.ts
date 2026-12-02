@@ -9,7 +9,7 @@ import { renderEmail } from "./email";
 import { listEmails, splitEmails } from "./format";
 import { resendEmailUsd } from "./pricing";
 import { allowanceProblem, blockedRecipients, postalAddressProblem, senderFor } from "./team";
-import { articleFromUrl, compose, research, summarise, topUpEngine } from "./research";
+import { articleFromUrl, compose, explainShortfall, newStats, research, summarise, topUpEngine } from "./research";
 import type { Article, Draft } from "./types";
 import { recordUsage, withEdition } from "./usage";
 
@@ -121,8 +121,9 @@ export async function runScheduledEdition(sch: ScheduleRow): Promise<RunResult> 
 
       // 1. Research (plus any fixed URLs in the recipe)
       const urls = (s.customUrls || "").split(/[\s,]+/).filter((u) => /^https?:\/\//i.test(u));
+      const st = newStats();
       const [found, ...custom] = await Promise.all([
-        demoMode ? demoResearch(s, urls) : research(s, urls),
+        demoMode ? demoResearch(s, urls) : research(s, urls, s.numArticles, () => {}, [], st),
         ...urls.map((u) => (demoMode ? demoArticleFromUrl(u) : articleFromUrl(u)).catch(() => null)),
       ]);
       // Tavily came up short: fill the gap from Exa automatically (nobody is there to ask).
@@ -145,7 +146,7 @@ export async function runScheduledEdition(sch: ScheduleRow): Promise<RunResult> 
         await sendNote(
           editor,
           `HANA: no edition this time for "${sch.name}"`,
-          noticeHtml(`No edition this time: ${sch.name}`, `${msg} Try more days back or a broader topic.`, { href: settingsUrl, text: "Edit the schedule" }),
+          noticeHtml(`No edition this time: ${sch.name}`, `${msg} ${explainShortfall(st, s, needed) || "Try more days back or a broader topic."}`, { href: settingsUrl, text: "Edit the schedule" }),
         );
         return { status: "skipped" as const, message: msg, newsletterId: null };
       }
