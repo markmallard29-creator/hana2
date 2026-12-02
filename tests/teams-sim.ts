@@ -101,6 +101,8 @@ const check = (label: string, ok: boolean, extra = "") => { console.log(`${ok ? 
   check("spend backstop stops summaries too", !!(await asB(() => team.spendProblem())));
   await db.setTeamAccess(B.id, true, null);
   const tB2 = withLimit((await db.getTeamRow(B.id))!);
+  await db.upsertMember(B.id, "u_fake", "fake@acme.com", false);
+  check("unverified addresses don't count as members", !(await db.teamMemberEmails(B.id)).includes("fake@acme.com") && (await db.getMember(B.id, "u_fake"))?.verified === false);
   check("after approval: no limit, anyone, no spend cap", tB2.limit === null && (await team.blockedRecipients(tB2, ["stranger@gmail.com"])).length === 0 && (await team.spendProblem(tB2)) === null);
   const stats = await db.listTeamsWithStats();
   check("admin page stats", stats.find((s) => s.id === B.id)!.editions === 10 && stats.find((s) => s.id === A.id)!.newsletters === 1, JSON.stringify(stats.map((s) => [s.name, s.editions, s.members])));

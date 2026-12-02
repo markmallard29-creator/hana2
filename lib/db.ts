@@ -178,6 +178,7 @@ async function db() {
             team_id TEXT NOT NULL,
             user_id TEXT NOT NULL,
             email TEXT NOT NULL COLLATE NOCASE,
+            verified INTEGER NOT NULL DEFAULT 0,
             last_seen TEXT NOT NULL DEFAULT (datetime('now')),
             PRIMARY KEY (team_id, user_id)
           )`,
@@ -315,31 +316,32 @@ export async function setTeamAccess(id: string, approved: boolean, editionLimit:
   await c.execute({ sql: "UPDATE teams SET approved = ?, edition_limit = ? WHERE id = ?", args: [approved ? 1 : 0, editionLimit, id] });
 }
 
-export async function getMemberEmail(teamId: string, userId: string) {
+/** A member's address, and whether Clerk had verified it (only verified addresses can be admins). */
+export async function getMember(teamId: string, userId: string) {
   const c = await db();
-  const r = await c.execute({ sql: "SELECT email, last_seen FROM members WHERE team_id = ? AND user_id = ?", args: [teamId, userId] });
+  const r = await c.execute({ sql: "SELECT email, verified, last_seen FROM members WHERE team_id = ? AND user_id = ?", args: [teamId, userId] });
   const x = r.rows[0];
   if (!x) return null;
   // Note activity at most hourly, so ordinary requests don't write.
   if (Date.now() - new Date(`${String(x.last_seen).replace(" ", "T")}Z`).getTime() > 3600_000) {
     await c.execute({ sql: "UPDATE members SET last_seen = datetime('now') WHERE team_id = ? AND user_id = ?", args: [teamId, userId] });
   }
-  return String(x.email);
+  return { email: String(x.email), verified: Number(x.verified) === 1 };
 }
 
-export async function upsertMember(teamId: string, userId: string, email: string) {
+export async function upsertMember(teamId: string, userId: string, email: string, verified = true) {
   const c = await db();
   await c.execute({
-    sql: `INSERT INTO members (team_id, user_id, email) VALUES (?, ?, ?)
-          ON CONFLICT (team_id, user_id) DO UPDATE SET email = excluded.email, last_seen = datetime('now')`,
-    args: [teamId, userId, email.toLowerCase()],
+    sql: `INSERT INTO members (team_id, user_id, email, verified) VALUES (?, ?, ?, ?)
+          ON CONFLICT (team_id, user_id) DO UPDATE SET email = excluded.email, verified = excluded.verified, last_seen = datetime('now')`,
+    args: [teamId, userId, email.toLowerCase(), verified ? 1 : 0],
   });
 }
 
-/** Addresses of a team's members who have signed in at least once. */
+/** Verified addresses of a team's members who have signed in at least once. */
 export async function teamMemberEmails(teamId: string) {
   const c = await db();
-  const r = await c.execute({ sql: "SELECT email FROM members WHERE team_id = ?", args: [teamId] });
+  const r = await c.execute({ sql: "SELECT email FROM members WHERE team_id = ? AND verified = 1", args: [teamId] });
   return r.rows.map((x) => String(x.email).toLowerCase());
 }
 

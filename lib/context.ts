@@ -2,7 +2,7 @@ import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { cache } from "react";
 import { config } from "./config";
-import { claimSoloData, getMemberEmail, getTeamRow, upsertMember, upsertTeam, type TeamRow } from "./db";
+import { claimSoloData, getMember, getTeamRow, upsertMember, upsertTeam, type TeamRow } from "./db";
 
 /**
  * Who is asking, and for which team. Every query on newsletters, lists, schedules and
@@ -80,18 +80,21 @@ async function resolve(): Promise<Ctx | null> {
   const { userId, orgId, orgRole } = await auth();
   if (!userId || !orgId) return null;
 
-  let email = await getMemberEmail(orgId, userId);
-  if (!email) {
+  let member = await getMember(orgId, userId);
+  if (!member) {
     const u = await (await clerkClient()).users.getUser(userId);
-    email = (u.primaryEmailAddress?.emailAddress ?? u.emailAddresses[0]?.emailAddress ?? "").toLowerCase();
-    await upsertMember(orgId, userId, email);
+    const e = u.primaryEmailAddress ?? u.emailAddresses[0];
+    member = { email: (e?.emailAddress ?? "").toLowerCase(), verified: e?.verification?.status === "verified" };
+    await upsertMember(orgId, userId, member.email, member.verified);
   }
+  const email = member.email;
   let t = await getTeamRow(orgId);
   if (!t) {
     const org = await (await clerkClient()).organizations.getOrganization({ organizationId: orgId });
     t = await upsertTeam({ id: orgId, name: org.name, approved: false, house: false });
   }
-  const isAdmin = adminEmails().includes(email);
+  // Admin needs a verified address: some sign-in providers can present an unproven one.
+  const isAdmin = member.verified && adminEmails().includes(email);
   // The owner's first sign-in: HANA's existing data (from before accounts) moves into their team.
   if (isAdmin && (await claimSoloData(orgId))) t = (await getTeamRow(orgId))!;
   return { team: withLimit(t), userId, userEmail: email, isAdmin, canManageTeam: orgRole === "org:admin" };
