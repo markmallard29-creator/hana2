@@ -217,11 +217,21 @@ export async function enrich(
   return a;
 }
 
+/**
+ * The engine to top up from when the chosen one comes up short: Exa, when Tavily was used
+ * and an Exa key is set. (Exa falling short has no top-up; it's usually the time window.)
+ */
+export function topUpEngine(s: Pick<Settings, "search">): SearchEngine | null {
+  return resolveSearch(s.search) === "tavily" && resolveSearch("exa") === "exa" ? "exa" : null;
+}
+
 export async function research(
   s: Settings,
   excludeUrls: string[] = [],
   want = s.numArticles,
   progress: Progress = () => {},
+  /** Articles already in the edition: they count towards the 2-per-publication limit (for top-ups). */
+  alreadyIn: string[] = [],
 ): Promise<Article[]> {
   const cands = await gatherCandidates(s, excludeUrls, progress);
   if (!cands.length) return [];
@@ -233,6 +243,7 @@ export async function research(
   // Enrich in ranked order, a few at a time, until we have enough in-range articles.
   const out: Article[] = [];
   const perDomain = new Map<string, number>();
+  for (const u of alreadyIn) perDomain.set(domainOf(u), (perDomain.get(domainOf(u)) ?? 0) + 1);
   for (let i = 0; i < ranked.length && out.length < want; i += 4) {
     const batch = ranked.slice(i, i + 4);
     const arts = await Promise.all(

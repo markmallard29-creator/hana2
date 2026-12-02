@@ -48,6 +48,8 @@ export function Wizard({ initial, testEmail, search }: { initial: Draft | null; 
   stepRef.current = step;
   const [phase, setPhase] = useState<string | null>(null); // progress label on step 2
   const [error, setError] = useState<string | null>(null);
+  /** Tavily found fewer than asked for and Exa is available: offer to fill the gap. */
+  const [shortfall, setShortfall] = useState<{ have: number; want: number } | null>(null);
   const [sentCount, setSentCount] = useState<number | null>(null);
   const lastResearch = useRef<string | null>(initial?.articles.length ? researchKey(initial.settings) : null);
   const draftRef = useRef(draft);
@@ -203,6 +205,7 @@ export function Wizard({ initial, testEmail, search }: { initial: Draft | null; 
   const runResearch = useCallback(async () => {
     const s = draftRef.current.settings;
     setError(null);
+    setShortfall(null);
     setPhase(`Searching the web for “${s.topic.trim()}”…`);
     update({ articles: [], execSummary: [], title: "", subject: "" });
     const urls = s.customUrls
@@ -229,7 +232,12 @@ export function Wizard({ initial, testEmail, search }: { initial: Draft | null; 
       } else if (customErr.length) {
         setError(`Couldn't add: ${customErr.join("; ")}`);
       } else if (found.articles.length < s.numArticles) {
-        setError(`Only found ${found.articles.length} good articles in the last ${s.daysBack} days. Try more days back for more.`);
+        const engine = s.search ?? search?.default;
+        if (engine === "tavily" && search?.available.exa && !search.demo) {
+          setShortfall({ have: found.articles.length, want: s.numArticles });
+        } else {
+          setError(`Only found ${found.articles.length} good articles in the last ${s.daysBack} days. Try more days back for more.`);
+        }
       }
       lastResearch.current = researchKey(s);
       update({ articles: all });
@@ -239,7 +247,40 @@ export function Wizard({ initial, testEmail, search }: { initial: Draft | null; 
     } finally {
       setPhase(null);
     }
-  }, [update, kick]);
+  }, [update, kick, search]);
+
+  const topUpFromExa = useCallback(async () => {
+    if (!shortfall) return;
+    const d = draftRef.current;
+    const need = shortfall.want - shortfall.have;
+    setShortfall(null);
+    setError(null);
+    setPhase(`Asking Exa for ${need} more…`);
+    try {
+      const { articles } = await apiStream<{ articles: Article[] }>(
+        "/api/research",
+        { settings: { ...d.settings, search: "exa" }, excludeUrls: d.articles.map((x) => x.url), count: need, topUp: true },
+        (o) => {
+          if (typeof o.progress === "string") setPhase(o.progress.replace(/^Searching the web with Exa/, "Topping up from Exa"));
+        },
+      );
+      if (articles.length) {
+        setArticles((as) => [...as, ...articles]);
+        kick();
+      }
+      if (articles.length < need) {
+        setError(
+          articles.length
+            ? `Exa found ${articles.length} more, so you have ${shortfall.have + articles.length} of ${shortfall.want}. Try more days back for the rest.`
+            : `Exa didn't find any more either. Try more days back or a broader topic.`,
+        );
+      }
+    } catch (e) {
+      setError(`Exa top-up failed: ${(e as Error).message}`);
+    } finally {
+      setPhase(null);
+    }
+  }, [shortfall, setArticles, kick]);
 
   const addArticles = useCallback(
     async (opts: { url?: string; more?: number }) => {
@@ -265,6 +306,7 @@ export function Wizard({ initial, testEmail, search }: { initial: Draft | null; 
   const go = useCallback(
     (n: number) => {
       setError(null);
+      if (n !== 2) setShortfall(null);
       setStep(n);
       setMaxReached((m) => Math.max(m, n));
       window.scrollTo({ top: 0 });
@@ -326,6 +368,25 @@ export function Wizard({ initial, testEmail, search }: { initial: Draft | null; 
                     Try again
                   </Button>
                 )}
+              </div>
+            </Notice>
+          </div>
+        )}
+        {step === 2 && shortfall && !phase && (
+          <div className="mb-6">
+            <Notice tone="warn">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span>
+                  Tavily found {shortfall.have} of the {shortfall.want} articles you asked for. Exa often finds more.
+                </span>
+                <span className="flex items-center gap-3">
+                  <button type="button" className="text-sm text-gray-600 underline hover:text-gray-900" onClick={() => setShortfall(null)}>
+                    Keep {shortfall.have}
+                  </button>
+                  <Button size="sm" onClick={() => void topUpFromExa()}>
+                    Fill the other {shortfall.want - shortfall.have} from Exa
+                  </Button>
+                </span>
               </div>
             </Notice>
           </div>

@@ -7,7 +7,7 @@ import { demoArticleFromUrl, demoCompose, demoResearch, demoSummarise } from "./
 import { renderEmail } from "./email";
 import { listEmails, splitEmails } from "./format";
 import { resendEmailUsd } from "./pricing";
-import { articleFromUrl, compose, research, summarise } from "./research";
+import { articleFromUrl, compose, research, summarise, topUpEngine } from "./research";
 import type { Article, Draft } from "./types";
 import { recordUsage, withEdition } from "./usage";
 
@@ -107,6 +107,16 @@ export async function runScheduledEdition(sch: ScheduleRow): Promise<RunResult> 
         demoMode ? demoResearch(s, urls) : research(s, urls),
         ...urls.map((u) => (demoMode ? demoArticleFromUrl(u) : articleFromUrl(u)).catch(() => null)),
       ]);
+      // Tavily came up short: fill the gap from Exa automatically (nobody is there to ask).
+      const exa = demoMode ? null : topUpEngine(s);
+      if (exa && found.length < s.numArticles) {
+        const have = [...urls, ...found.map((a) => a.url)];
+        try {
+          found.push(...(await research({ ...s, search: exa }, have, s.numArticles - found.length, () => {}, have)));
+        } catch (e) {
+          console.warn(`[schedule ${sch.id}] Exa top-up failed:`, (e as Error).message);
+        }
+      }
       const candidates = [...custom.filter((a): a is Article => !!a && (demoMode || !!a.content)), ...found];
 
       // 2. Summarise

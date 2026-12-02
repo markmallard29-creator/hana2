@@ -12,10 +12,12 @@ export const maxDuration = 300;
  * (e.g. Railway's edge) from closing a connection that looks idle.
  */
 export const POST = route(async (req: Request) => {
-  const { settings, excludeUrls = [], count } = (await req.json()) as {
+  const { settings, excludeUrls = [], count, topUp } = (await req.json()) as {
     settings: Settings;
     excludeUrls?: string[];
     count?: number;
+    /** Filling a shortfall: excludeUrls are the edition's articles and count towards the per-publication limit. */
+    topUp?: boolean;
   };
   if (!settings?.topic?.trim()) return fail("Enter a newsletter topic first.");
   const s: Settings = {
@@ -34,7 +36,7 @@ export const POST = route(async (req: Request) => {
         send({ progress: "Starting research…" });
         const articles = demoMode
           ? await demoResearch(s, excludeUrls, want)
-          : await research(s, excludeUrls, want, (m) => send({ progress: m }));
+          : await research(s, excludeUrls, want, (m) => send({ progress: m }), topUp ? excludeUrls : []);
         send({ articles, demo: demoMode });
       } catch (e) {
         console.error("[research]", e);
