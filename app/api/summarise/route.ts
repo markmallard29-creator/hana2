@@ -1,6 +1,7 @@
 import { demoResearch as demoMode } from "@/lib/config";
 import { demoSummarise } from "@/lib/demo";
 import { fail, ok, route } from "@/lib/api";
+import { spendProblem } from "@/lib/team";
 import { fetchMeta } from "@/lib/meta";
 import { summarise } from "@/lib/research";
 import type { Article, Settings } from "@/lib/types";
@@ -8,6 +9,10 @@ import type { Article, Settings } from "@/lib/types";
 export const maxDuration = 60;
 
 export const POST = route(async (req: Request) => {
+  if (!demoMode) {
+    const over = await spendProblem();
+    if (over) return fail(over, 402);
+  }
   const { article, settings } = (await req.json()) as {
     article: Pick<Article, "title" | "source" | "content" | "url">;
     settings: Pick<Settings, "tone" | "audience" | "topic">;

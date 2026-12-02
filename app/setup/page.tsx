@@ -1,5 +1,7 @@
 import { checkDb, onRailway, onRender, onServerless, RENDER_DISK, storageKind } from "@/lib/db";
 import { config, llmProvider, searchProviderName } from "@/lib/config";
+import { adminEmails, clerkOn, maybeContext } from "@/lib/context";
+import { notFound } from "next/navigation";
 
 export const dynamic = "force-dynamic";
 
@@ -38,6 +40,11 @@ async function resendDomainCheck(): Promise<{ ok: boolean; note: string }> {
 }
 
 export default async function Setup() {
+  // With accounts on, only HANA's admins see the setup check.
+  if (clerkOn) {
+    const ctx = await maybeContext().catch(() => null);
+    if (!ctx?.isAdmin) notFound();
+  }
   const has = (k: string) => !!(process.env[k] ?? "").trim();
   const [db, resendCheck] = await Promise.all([checkDb(), resendDomainCheck()]);
   const appUrl = config.appUrl;
@@ -90,7 +97,17 @@ export default async function Setup() {
         ? "Gets test sends and the editor's copy of scheduled editions, plus their problem notes"
         : "Not set, so a schedule's first address is treated as the editor: they get the \"Open in HANA\" copy and problem notes",
     },
-    { name: "APP_PASSWORD", ok: has("APP_PASSWORD"), need: "recommended", note: has("APP_PASSWORD") ? "Login is on" : "Anyone with the link can use the app" },
+    {
+      name: "Accounts (CLERK_SECRET_KEY, NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY)",
+      ok: clerkOn,
+      need: "recommended",
+      note: clerkOn
+        ? `On: sign-in with teams. Admins: ${adminEmails().length ? adminEmails().join(", ") : "none (set ADMIN_EMAILS)"}${has("ADMIN_EMAILS") ? "" : " (from TEST_EMAIL; set ADMIN_EMAILS to choose)"}`
+        : "Off: one shared workspace" + (has("APP_PASSWORD") ? " behind APP_PASSWORD" : ""),
+    },
+    ...(clerkOn
+      ? []
+      : [{ name: "APP_PASSWORD", ok: has("APP_PASSWORD"), need: "recommended", note: has("APP_PASSWORD") ? "Login is on" : "Anyone with the link can use the app" }]),
     { name: "SENDER_ADDRESS", ok: has("SENDER_ADDRESS"), need: "recommended", note: "Postal address in the email footer (PECR / CAN-SPAM)" },
   ];
 

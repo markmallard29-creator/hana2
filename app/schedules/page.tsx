@@ -1,4 +1,5 @@
-import { config, searchOptions } from "@/lib/config";
+import { searchOptions } from "@/lib/config";
+import { currentContext } from "@/lib/context";
 import { getNewsletter, listSchedules, type Recipe } from "@/lib/db";
 import { SchedulesManager } from "@/components/SchedulesManager";
 
@@ -12,7 +13,7 @@ export default async function SchedulesPage({ searchParams }: { searchParams: Pr
     const n = await getNewsletter(from);
     if (n) seed = { settings: n.draft.settings, themeId: n.draft.themeId, editionLabel: n.draft.editionLabel };
   }
-  const schedules = await listSchedules();
+  const [schedules, ctx] = await Promise.all([listSchedules(), currentContext()]);
   return (
     <main className="mx-auto max-w-[1150px] px-6 py-12">
       <h1 className="text-3xl font-bold tracking-tight">Schedules</h1>
@@ -20,7 +21,7 @@ export default async function SchedulesPage({ searchParams }: { searchParams: Pr
         HANA researches and writes a fresh edition on a timetable and emails it to you. Nothing goes to a list: review it, then
         copy it into beehiiv or send it on from HANA.
       </p>
-      <SchedulesManager initial={schedules} search={searchOptions()} defaultRecipient={config.testEmail} seed={seed} />
+      <SchedulesManager initial={schedules} search={searchOptions()} defaultRecipient={ctx.userEmail} seed={seed} />
     </main>
   );
 }

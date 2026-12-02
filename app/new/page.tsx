@@ -1,5 +1,6 @@
 import { notFound, redirect } from "next/navigation";
-import { config, searchOptions } from "@/lib/config";
+import { searchOptions } from "@/lib/config";
+import { currentContext } from "@/lib/context";
 import { getNewsletter } from "@/lib/db";
 import { Wizard } from "@/components/wizard/Wizard";
 import type { Draft } from "@/lib/types";
@@ -23,5 +24,6 @@ export default async function NewNewsletter({ searchParams }: { searchParams: Pr
       ),
     };
   }
-  return <Wizard key={id ?? "new"} initial={initial} testEmail={config.testEmail} search={searchOptions()} />;
+  const ctx = await currentContext();
+  return <Wizard key={id ?? "new"} initial={initial} testEmail={ctx.userEmail} search={searchOptions()} />;
 }

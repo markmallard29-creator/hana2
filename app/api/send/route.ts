@@ -4,6 +4,8 @@ import { fail, ok, route } from "@/lib/api";
 import { claimForSending, getLists, getSubscribers, markSent, releaseClaim, saveDraft } from "@/lib/db";
 import { renderEmail } from "@/lib/email";
 import type { Draft } from "@/lib/types";
+import { currentContext } from "@/lib/context";
+import { blockedRecipients, membersOnlyMessage, postalAddressProblem, senderFor } from "@/lib/team";
 import { resendEmailUsd } from "@/lib/pricing";
 import { recordUsage } from "@/lib/usage";
 
@@ -34,6 +36,8 @@ export const POST = route(async (req: Request) => {
     return fail("Some articles are still summarising or have no summary.");
   }
 
+  const ctx = await currentContext();
+  const sender = senderFor(ctx.team);
   const id = await saveDraft(d);
   const resend = demoSend ? null : new Resend(config.resendKey);
   const webUrl = `${config.appUrl}/view/${id}`;
@@ -44,21 +48,23 @@ export const POST = route(async (req: Request) => {
     articles: d.articles,
     themeId: d.themeId,
     editionLabel: d.editionLabel,
-    senderAddress: config.senderAddress,
+    senderAddress: sender.postalAddress,
   };
 
   // ---- Test send ----
   if (body.testEmail) {
     const to = body.testEmail.trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return fail("Enter a valid test email address.");
+    const blocked = await blockedRecipients(ctx.team, [to], [ctx.userEmail]);
+    if (blocked.length) return fail(membersOnlyMessage(blocked), 403);
     const html = renderEmail({ ...base, webUrl, listName: "(test send)" });
     if (resend) {
       const { error } = await resend.emails.send({
-        from: config.emailFrom,
+        from: sender.from,
         to,
         subject: `[TEST] ${d.subject}`,
         html,
-        replyTo: config.emailReplyTo || undefined,
+        replyTo: sender.replyTo,
       });
       if (error) return fail(resendError(error.message), 502);
       const per = resendEmailUsd();
@@ -75,6 +81,10 @@ export const POST = route(async (req: Request) => {
   if (!list) return fail("That email list no longer exists.", 404);
   const subs = await getSubscribers(list.id, true);
   if (!subs.length) return fail(`"${list.name}" has no active subscribers.`);
+  const noAddress = postalAddressProblem(ctx.team);
+  if (noAddress) return fail(noAddress);
+  const blocked = await blockedRecipients(ctx.team, subs.map((s) => s.email), [ctx.userEmail]);
+  if (blocked.length) return fail(membersOnlyMessage(blocked), 403);
   if (body.confirm !== subs.length) {
     return fail(`The list now has ${subs.length} active subscribers (you confirmed ${body.confirm}). Please confirm again.`, 409);
   }
@@ -87,11 +97,11 @@ export const POST = route(async (req: Request) => {
       const emails = chunk.map((s) => {
         const unsub = `${config.appUrl}/unsubscribe/${s.token}`;
         return {
-          from: config.emailFrom,
+          from: sender.from,
           to: s.email,
           subject: d.subject,
           html: renderEmail({ ...base, webUrl, listName: list.name, unsubscribeUrl: unsub }),
-          replyTo: config.emailReplyTo || undefined,
+          replyTo: sender.replyTo,
           headers: {
             "List-Unsubscribe": `<${config.appUrl}/api/unsubscribe?token=${s.token}>`,
             "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",

@@ -1,12 +1,17 @@
 import { demoResearch as demoMode, resolveSearch } from "@/lib/config";
 import { demoArticleFromUrl } from "@/lib/demo";
 import { fail, ok, route } from "@/lib/api";
+import { spendProblem } from "@/lib/team";
 import { articleFromUrl } from "@/lib/research";
 
 export const maxDuration = 60;
 
 /** Turn a pasted URL into an article card (custom URLs and "Add more articles"). */
 export const POST = route(async (req: Request) => {
+  if (!demoMode) {
+    const over = await spendProblem();
+    if (over) return fail(over, 402);
+  }
   const { url, search } = (await req.json()) as { url: string; search?: string };
   let u: URL;
   try {

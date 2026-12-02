@@ -2,6 +2,7 @@ import { demoResearch as demoMode } from "@/lib/config";
 import { demoResearch } from "@/lib/demo";
 import { fail, route } from "@/lib/api";
 import { research } from "@/lib/research";
+import { allowanceProblem } from "@/lib/team";
 import type { Settings } from "@/lib/types";
 
 export const maxDuration = 300;
@@ -20,6 +21,8 @@ export const POST = route(async (req: Request) => {
     topUp?: boolean;
   };
   if (!settings?.topic?.trim()) return fail("Enter a newsletter topic first.");
+  const over = demoMode ? null : await allowanceProblem();
+  if (over) return fail(over, 402);
   const s: Settings = {
     ...settings,
     numArticles: Math.min(20, Math.max(1, Math.round(settings.numArticles || 8))),

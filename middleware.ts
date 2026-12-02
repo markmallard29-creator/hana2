@@ -1,17 +1,51 @@
-import { NextResponse, type NextRequest } from "next/server";
+import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
+import { clerkMiddleware } from "@clerk/nextjs/server";
 import { authToken } from "@/lib/auth";
 
 /**
- * Single-password gate. Set APP_PASSWORD to turn it on.
- * Public routes: login, unsubscribe, the browser view of sent newsletters.
+ * Sign-in gate.
+ * - With Clerk keys set (CLERK_SECRET_KEY, NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY): accounts and
+ *   teams. A signed-in user who hasn't chosen or created a team yet is sent to do that first.
+ * - Without them: the old single-password gate (APP_PASSWORD), or no gate if that's unset.
+ * Every API route also checks for a signed-in team itself (lib/api.ts), so this is the
+ * navigation layer, not the only lock.
+ * Public routes: sign-in, unsubscribe, the browser view of sent newsletters, health, cron.
  */
-const PUBLIC = [/^\/login/, /^\/api\/login/, /^\/api\/health/, /^\/api\/cron/, /^\/unsubscribe\//, /^\/api\/unsubscribe/, /^\/view\//];
+const PUBLIC = [
+  /^\/login/,
+  /^\/api\/login/,
+  /^\/sign-in/,
+  /^\/sign-up/,
+  /^\/api\/health/,
+  /^\/api\/cron/,
+  /^\/unsubscribe\//,
+  /^\/api\/unsubscribe/,
+  /^\/view\//,
+];
+const TEAM_TASK = "/session-tasks/choose-organization";
+const isPublic = (p: string) => PUBLIC.some((r) => r.test(p));
+const clerkOn = !!(process.env.CLERK_SECRET_KEY && process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY);
 
-export async function middleware(req: NextRequest) {
+const withClerk = clerkMiddleware(async (auth, req) => {
+  const { pathname } = req.nextUrl;
+  if (isPublic(pathname)) return;
+  const a = await auth({ treatPendingAsSignedOut: false });
+  const api = pathname.startsWith("/api/");
+  if (!a.userId) {
+    if (api) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
+    return a.redirectToSignIn({ returnBackUrl: req.url });
+  }
+  if (a.sessionStatus === "pending" && !pathname.startsWith("/session-tasks")) {
+    if (api) return NextResponse.json({ error: "Choose or create a team first" }, { status: 401 });
+    return NextResponse.redirect(new URL(TEAM_TASK, req.url));
+  }
+}, { signInUrl: "/sign-in", signUpUrl: "/sign-up" });
+
+async function passwordGate(req: NextRequest) {
   const password = process.env.APP_PASSWORD;
   if (!password) return NextResponse.next();
   const { pathname } = req.nextUrl;
-  if (PUBLIC.some((r) => r.test(pathname))) return NextResponse.next();
+  if (isPublic(pathname)) return NextResponse.next();
 
   const cookie = req.cookies.get("hana_auth")?.value;
   if (cookie && cookie === (await authToken(password))) return NextResponse.next();
@@ -25,6 +59,14 @@ export async function middleware(req: NextRequest) {
   return NextResponse.redirect(url);
 }
 
+export default function middleware(req: NextRequest, ev: NextFetchEvent) {
+  return clerkOn ? withClerk(req, ev) : passwordGate(req);
+}
+
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.(?:png|svg|jpg|ico)$).*)"],
+  matcher: [
+    "/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
+    "/(api|trpc)(.*)",
+    "/__clerk/(.*)",
+  ],
 };

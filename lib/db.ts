@@ -3,6 +3,12 @@ import type { Client } from "@libsql/client";
 import { createClient as createRemoteClient } from "@libsql/client/web";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Draft } from "./types";
+import { currentTeam } from "./context";
+
+/** The signed-in team's id. Throws when nobody is signed in, so no query runs unscoped. */
+async function tid() {
+  return (await currentTeam()).id;
+}
 
 /**
  * Storage is plain SQLite via libsql: a local file in dev, Turso in production.
@@ -157,12 +163,31 @@ async function db() {
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
             PRIMARY KEY (schedule_id, email)
           )`,
+          `CREATE TABLE IF NOT EXISTS teams (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            approved INTEGER NOT NULL DEFAULT 0,
+            house INTEGER NOT NULL DEFAULT 0,
+            edition_limit INTEGER,
+            sender_name TEXT,
+            reply_to TEXT,
+            postal_address TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          )`,
+          `CREATE TABLE IF NOT EXISTS members (
+            team_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            email TEXT NOT NULL COLLATE NOCASE,
+            last_seen TEXT NOT NULL DEFAULT (datetime('now')),
+            PRIMARY KEY (team_id, user_id)
+          )`,
+          `CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)`,
           `CREATE INDEX IF NOT EXISTS usage_by_edition ON usage_events (edition_id)`,
           `CREATE INDEX IF NOT EXISTS usage_by_time ON usage_events (created_at)`,
         ],
         "write",
       )
-      .then(() => undefined)
+      .then(() => migrate(c))
       .catch((e: Error) => {
         ready = null; // don't cache a failure; retry on the next request
         client = null;
@@ -171,6 +196,247 @@ async function db() {
   }
   await ready;
   return c;
+}
+
+/**
+ * Schema 2 (accounts): every newsletter, list, schedule and usage row belongs to a team.
+ * Rows from before accounts go to the built-in "solo" team, which the owner's team claims
+ * on their first sign-in (claimSoloData). Lists are rebuilt so names are unique per team
+ * rather than across the whole database, following SQLite's documented table-rebuild
+ * steps with foreign keys off, so subscribers aren't touched.
+ */
+async function migrate(c: Client) {
+  const v = Number((await c.execute("SELECT value FROM meta WHERE key = 'schema'")).rows[0]?.value ?? 1);
+  if (v >= 2) return;
+  const cols = async (t: string) => (await c.execute(`PRAGMA table_info(${t})`)).rows.map((r) => String(r.name));
+  const stmts: string[] = [];
+  for (const t of ["newsletters", "schedules", "usage_events"]) {
+    if (!(await cols(t)).includes("team_id")) stmts.push(`ALTER TABLE ${t} ADD COLUMN team_id TEXT`);
+    stmts.push(`UPDATE ${t} SET team_id = 'solo' WHERE team_id IS NULL`);
+  }
+  if (!(await cols("schedules")).includes("editor_email")) stmts.push("ALTER TABLE schedules ADD COLUMN editor_email TEXT");
+  const rebuildLists = !(await cols("lists")).includes("team_id");
+  if (rebuildLists) {
+    stmts.push(
+      `CREATE TABLE lists_v2 (
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        name TEXT NOT NULL COLLATE NOCASE,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (team_id, name)
+      )`,
+      "INSERT INTO lists_v2 (id, team_id, name, created_at) SELECT id, 'solo', name, created_at FROM lists",
+      "DROP TABLE lists",
+      "ALTER TABLE lists_v2 RENAME TO lists",
+    );
+  }
+  stmts.push(
+    "CREATE INDEX IF NOT EXISTS newsletters_by_team ON newsletters (team_id)",
+    "CREATE INDEX IF NOT EXISTS schedules_by_team ON schedules (team_id)",
+    "CREATE INDEX IF NOT EXISTS usage_by_team ON usage_events (team_id, created_at)",
+    "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', '2')",
+  );
+  // Foreign keys must be off while the lists table is swapped (a PRAGMA can't change inside a transaction).
+  const fk = Number((await c.execute("PRAGMA foreign_keys")).rows[0]?.foreign_keys ?? 0) === 1;
+  if (fk && rebuildLists) await c.execute("PRAGMA foreign_keys = OFF");
+  try {
+    const before = Number((await c.execute("SELECT COUNT(*) AS n FROM subscribers")).rows[0].n);
+    await c.batch(stmts, "write");
+    const after = Number((await c.execute("SELECT COUNT(*) AS n FROM subscribers")).rows[0].n);
+    if (after !== before) console.error(`[db] subscriber count changed during migration: ${before} -> ${after}`);
+  } finally {
+    if (fk && rebuildLists) await c.execute("PRAGMA foreign_keys = ON");
+  }
+}
+
+// ---------- Teams ----------
+
+export interface TeamRow {
+  id: string;
+  name: string;
+  approved: boolean;
+  /** The owner's own team: sends as EMAIL_FROM with SENDER_ADDRESS unless its settings say otherwise. */
+  house: boolean;
+  /** Editions a month; null = the default (free allowance until approved, unlimited after). */
+  edition_limit: number | null;
+  sender_name: string | null;
+  reply_to: string | null;
+  postal_address: string | null;
+  created_at: string;
+}
+
+function toTeam(x: Record<string, unknown>): TeamRow {
+  const str = (k: string) => (x[k] == null || x[k] === "" ? null : String(x[k]));
+  return {
+    id: String(x.id),
+    name: String(x.name),
+    approved: Number(x.approved) === 1,
+    house: Number(x.house) === 1,
+    edition_limit: x.edition_limit == null ? null : Number(x.edition_limit),
+    sender_name: str("sender_name"),
+    reply_to: str("reply_to"),
+    postal_address: str("postal_address"),
+    created_at: String(x.created_at),
+  };
+}
+
+export async function getTeamRow(id: string): Promise<TeamRow | null> {
+  const c = await db();
+  const r = await c.execute({ sql: "SELECT * FROM teams WHERE id = ?", args: [id] });
+  return r.rows[0] ? toTeam(r.rows[0] as unknown as Record<string, unknown>) : null;
+}
+
+export async function upsertTeam(t: { id: string; name: string; approved: boolean; house: boolean }): Promise<TeamRow> {
+  const c = await db();
+  await c.execute({
+    sql: `INSERT INTO teams (id, name, approved, house) VALUES (?, ?, ?, ?)
+          ON CONFLICT (id) DO UPDATE SET name = excluded.name`,
+    args: [t.id, t.name, t.approved ? 1 : 0, t.house ? 1 : 0],
+  });
+  return (await getTeamRow(t.id))!;
+}
+
+export async function updateTeamSettings(id: string, s: { sender_name: string | null; reply_to: string | null; postal_address: string | null }) {
+  const c = await db();
+  await c.execute({
+    sql: "UPDATE teams SET sender_name = ?, reply_to = ?, postal_address = ? WHERE id = ?",
+    args: [s.sender_name, s.reply_to, s.postal_address, id],
+  });
+}
+
+export async function renameTeam(id: string, name: string) {
+  const c = await db();
+  await c.execute({ sql: "UPDATE teams SET name = ? WHERE id = ?", args: [name, id] });
+}
+
+/** Admin: approve a team (lifts the members-only rule) and set its monthly editions (null = default). */
+export async function setTeamAccess(id: string, approved: boolean, editionLimit: number | null) {
+  const c = await db();
+  await c.execute({ sql: "UPDATE teams SET approved = ?, edition_limit = ? WHERE id = ?", args: [approved ? 1 : 0, editionLimit, id] });
+}
+
+export async function getMemberEmail(teamId: string, userId: string) {
+  const c = await db();
+  const r = await c.execute({ sql: "SELECT email, last_seen FROM members WHERE team_id = ? AND user_id = ?", args: [teamId, userId] });
+  const x = r.rows[0];
+  if (!x) return null;
+  // Note activity at most hourly, so ordinary requests don't write.
+  if (Date.now() - new Date(`${String(x.last_seen).replace(" ", "T")}Z`).getTime() > 3600_000) {
+    await c.execute({ sql: "UPDATE members SET last_seen = datetime('now') WHERE team_id = ? AND user_id = ?", args: [teamId, userId] });
+  }
+  return String(x.email);
+}
+
+export async function upsertMember(teamId: string, userId: string, email: string) {
+  const c = await db();
+  await c.execute({
+    sql: `INSERT INTO members (team_id, user_id, email) VALUES (?, ?, ?)
+          ON CONFLICT (team_id, user_id) DO UPDATE SET email = excluded.email, last_seen = datetime('now')`,
+    args: [teamId, userId, email.toLowerCase()],
+  });
+}
+
+/** Addresses of a team's members who have signed in at least once. */
+export async function teamMemberEmails(teamId: string) {
+  const c = await db();
+  const r = await c.execute({ sql: "SELECT email FROM members WHERE team_id = ?", args: [teamId] });
+  return r.rows.map((x) => String(x.email).toLowerCase());
+}
+
+/**
+ * Moves everything from before accounts ("solo") into the owner's team, once. The team
+ * becomes the house team and is approved. Returns true if it claimed anything.
+ */
+export async function claimSoloData(teamId: string) {
+  const c = await db();
+  const done = (await c.execute("SELECT value FROM meta WHERE key = 'solo_claimed_by'")).rows[0];
+  if (done) return false;
+  const solo = await getTeamRow("solo");
+  await c.batch(
+    [
+      { sql: "UPDATE newsletters SET team_id = ? WHERE team_id = 'solo'", args: [teamId] },
+      { sql: "UPDATE lists SET team_id = ? WHERE team_id = 'solo'", args: [teamId] },
+      { sql: "UPDATE schedules SET team_id = ? WHERE team_id = 'solo'", args: [teamId] },
+      { sql: "UPDATE usage_events SET team_id = ? WHERE team_id = 'solo'", args: [teamId] },
+      {
+        sql: `UPDATE teams SET approved = 1, house = 1,
+                sender_name = COALESCE(sender_name, ?), reply_to = COALESCE(reply_to, ?), postal_address = COALESCE(postal_address, ?)
+              WHERE id = ?`,
+        args: [solo?.sender_name ?? null, solo?.reply_to ?? null, solo?.postal_address ?? null, teamId],
+      },
+      { sql: "INSERT INTO meta (key, value) VALUES ('solo_claimed_by', ?)", args: [teamId] },
+    ],
+    "write",
+  );
+  return true;
+}
+
+const SEARCH_PROVIDERS = "('tavily', 'exa', 'firecrawl')";
+const MONTH_START = "strftime('%Y-%m-01 00:00:00', 'now')";
+
+/**
+ * Editions researched this month: distinct newsletters with a search. Searches with no
+ * newsletter id (rare) count once per minute.
+ */
+export async function editionsThisMonth(teamId: string) {
+  const c = await db();
+  const r = await c.execute({
+    sql: `SELECT COUNT(DISTINCT COALESCE(edition_id, 'none:' || substr(created_at, 1, 16))) AS n FROM usage_events
+          WHERE team_id = ? AND provider IN ${SEARCH_PROVIDERS} AND created_at >= ${MONTH_START}`,
+    args: [teamId],
+  });
+  return Number(r.rows[0]?.n ?? 0);
+}
+
+/** Has this newsletter already been researched this month (so more searches don't count again)? */
+export async function editionCounted(teamId: string, editionId: string) {
+  const c = await db();
+  const r = await c.execute({
+    sql: `SELECT 1 FROM usage_events WHERE team_id = ? AND edition_id = ? AND provider IN ${SEARCH_PROVIDERS}
+          AND created_at >= ${MONTH_START} LIMIT 1`,
+    args: [teamId, editionId],
+  });
+  return r.rows.length > 0;
+}
+
+/** What a team's searches, AI calls and emails have cost since the 1st. */
+export async function teamSpendThisMonth(teamId: string) {
+  const c = await db();
+  const r = await c.execute({
+    sql: `SELECT SUM(COALESCE(cost_usd, 0)) AS usd FROM usage_events WHERE team_id = ? AND created_at >= ${MONTH_START}`,
+    args: [teamId],
+  });
+  return Number(r.rows[0]?.usd ?? 0);
+}
+
+export interface TeamStats extends TeamRow {
+  members: string[];
+  editions: number;
+  spendUsd: number;
+  newsletters: number;
+  schedules: number;
+}
+
+/** Admin page: every team with this month's editions and spend. */
+export async function listTeamsWithStats(): Promise<TeamStats[]> {
+  const c = await db();
+  const r = await c.execute(`
+    SELECT t.*,
+      (SELECT COUNT(DISTINCT COALESCE(edition_id, 'none:' || substr(created_at, 1, 16))) FROM usage_events u
+        WHERE u.team_id = t.id AND u.provider IN ${SEARCH_PROVIDERS} AND u.created_at >= ${MONTH_START}) AS editions,
+      (SELECT SUM(COALESCE(cost_usd, 0)) FROM usage_events u WHERE u.team_id = t.id AND u.created_at >= ${MONTH_START}) AS spend,
+      (SELECT COUNT(*) FROM newsletters n WHERE n.team_id = t.id) AS newsletters,
+      (SELECT COUNT(*) FROM schedules s WHERE s.team_id = t.id) AS schedules,
+      (SELECT group_concat(email, ', ') FROM members m WHERE m.team_id = t.id) AS member_emails
+    FROM teams t ORDER BY t.created_at DESC`);
+  return r.rows.map((x) => ({
+    ...toTeam(x as unknown as Record<string, unknown>),
+    members: x.member_emails ? String(x.member_emails).split(", ") : [],
+    editions: Number(x.editions ?? 0),
+    spendUsd: Number(x.spend ?? 0),
+    newsletters: Number(x.newsletters ?? 0),
+    schedules: Number(x.schedules ?? 0),
+  }));
 }
 
 // ---------- Lists ----------
@@ -189,7 +455,8 @@ export async function getLists(): Promise<ListRow[]> {
       COUNT(s.id) AS total,
       SUM(CASE WHEN s.id IS NOT NULL AND s.unsubscribed_at IS NULL THEN 1 ELSE 0 END) AS active
     FROM lists l LEFT JOIN subscribers s ON s.list_id = l.id
-    GROUP BY l.id ORDER BY l.name COLLATE NOCASE`);
+    WHERE l.team_id = ?
+    GROUP BY l.id ORDER BY l.name COLLATE NOCASE`, [await tid()]);
   return r.rows.map((x) => ({
     id: String(x.id),
     name: String(x.name),
@@ -201,17 +468,25 @@ export async function getLists(): Promise<ListRow[]> {
 export async function createList(name: string) {
   const c = await db();
   const id = randomUUID();
-  await c.execute({ sql: "INSERT INTO lists (id, name) VALUES (?, ?)", args: [id, name.trim()] });
+  await c.execute({ sql: "INSERT INTO lists (id, team_id, name) VALUES (?, ?, ?)", args: [id, await tid(), name.trim()] });
   return id;
 }
 
 export async function renameList(id: string, name: string) {
   const c = await db();
-  await c.execute({ sql: "UPDATE lists SET name = ? WHERE id = ?", args: [name.trim(), id] });
+  await c.execute({ sql: "UPDATE lists SET name = ? WHERE id = ? AND team_id = ?", args: [name.trim(), id, await tid()] });
+}
+
+/** Does this list belong to the signed-in team? */
+async function ownsList(listId: string) {
+  const c = await db();
+  const r = await c.execute({ sql: "SELECT 1 FROM lists WHERE id = ? AND team_id = ?", args: [listId, await tid()] });
+  return r.rows.length > 0;
 }
 
 export async function deleteList(id: string) {
   const c = await db();
+  if (!(await ownsList(id))) return;
   await c.batch(
     [
       { sql: "DELETE FROM subscribers WHERE list_id = ?", args: [id] },
@@ -231,6 +506,7 @@ export interface SubscriberRow {
 
 export async function getSubscribers(listId: string, activeOnly = false): Promise<SubscriberRow[]> {
   const c = await db();
+  if (!(await ownsList(listId))) return [];
   const r = await c.execute({
     sql: `SELECT id, email, name, token, unsubscribed_at FROM subscribers
           WHERE list_id = ? ${activeOnly ? "AND unsubscribed_at IS NULL" : ""}
@@ -277,6 +553,7 @@ export function parseRecipients(raw: string) {
 
 export async function addSubscribers(listId: string, raw: string) {
   const c = await db();
+  if (!(await ownsList(listId))) throw new Error("That email list no longer exists.");
   const { valid, invalid } = parseRecipients(raw);
   let added = 0;
   let existing = 0;
@@ -303,7 +580,10 @@ export async function addSubscribers(listId: string, raw: string) {
 
 export async function removeSubscriber(id: string) {
   const c = await db();
-  await c.execute({ sql: "DELETE FROM subscribers WHERE id = ?", args: [id] });
+  await c.execute({
+    sql: "DELETE FROM subscribers WHERE id = ? AND list_id IN (SELECT id FROM lists WHERE team_id = ?)",
+    args: [id, await tid()],
+  });
 }
 
 /** Looks up a list subscriber's token, or else a scheduled-edition recipient's. */
@@ -367,7 +647,8 @@ export async function listNewsletters(): Promise<NewsletterRow[]> {
       json_array_length(n.data, '$.articles') AS article_count,
       json_extract(n.data, '$.scheduleName') AS schedule_name
     FROM newsletters n LEFT JOIN lists l ON l.id = n.list_id
-    ORDER BY COALESCE(n.sent_at, n.updated_at) DESC LIMIT 200`);
+    WHERE n.team_id = ?
+    ORDER BY COALESCE(n.sent_at, n.updated_at) DESC LIMIT 200`, [await tid()]);
   return r.rows.map((x) => ({
     id: String(x.id),
     status: String(x.status) as "draft" | "sent",
@@ -398,20 +679,27 @@ export async function saveDraft(d: Draft): Promise<string> {
   const id = d.id || randomUUID();
   const data = JSON.stringify({ ...slim(d), id });
   await c.execute({
-    sql: `INSERT INTO newsletters (id, topic, title, subject, data, list_id)
-          VALUES (?, ?, ?, ?, ?, ?)
+    sql: `INSERT INTO newsletters (id, team_id, topic, title, subject, data, list_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (id) DO UPDATE SET topic = excluded.topic, title = excluded.title,
             subject = excluded.subject, data = excluded.data, list_id = excluded.list_id,
             updated_at = datetime('now')
-          WHERE newsletters.status = 'draft'`,
-    args: [id, d.settings.topic, d.title, d.subject, data, d.listId],
+          WHERE newsletters.status = 'draft' AND newsletters.team_id = excluded.team_id`,
+    args: [id, await tid(), d.settings.topic, d.title, d.subject, data, d.listId],
   });
   return id;
 }
 
+/** Public "view in browser" page: a sent newsletter's HTML, whichever team it belongs to. */
+export async function sentNewsletterHtml(id: string) {
+  const c = await db();
+  const r = await c.execute({ sql: "SELECT html FROM newsletters WHERE id = ? AND status = 'sent' AND html IS NOT NULL", args: [id] });
+  return r.rows[0] ? String(r.rows[0].html) : null;
+}
+
 export async function getNewsletter(id: string) {
   const c = await db();
-  const r = await c.execute({ sql: "SELECT * FROM newsletters WHERE id = ?", args: [id] });
+  const r = await c.execute({ sql: "SELECT * FROM newsletters WHERE id = ? AND team_id = ?", args: [id, await tid()] });
   const x = r.rows[0];
   if (!x) return null;
   return {
@@ -427,29 +715,29 @@ export async function getNewsletter(id: string) {
 export async function claimForSending(id: string) {
   const c = await db();
   const r = await c.execute({
-    sql: "UPDATE newsletters SET status = 'sending' WHERE id = ? AND status = 'draft'",
-    args: [id],
+    sql: "UPDATE newsletters SET status = 'sending' WHERE id = ? AND status = 'draft' AND team_id = ?",
+    args: [id, await tid()],
   });
   return r.rowsAffected === 1;
 }
 
 export async function releaseClaim(id: string) {
   const c = await db();
-  await c.execute({ sql: "UPDATE newsletters SET status = 'draft' WHERE id = ? AND status = 'sending'", args: [id] });
+  await c.execute({ sql: "UPDATE newsletters SET status = 'draft' WHERE id = ? AND status = 'sending' AND team_id = ?", args: [id, await tid()] });
 }
 
 export async function markSent(id: string, html: string, listId: string, recipients: number) {
   const c = await db();
   await c.execute({
     sql: `UPDATE newsletters SET status = 'sent', html = ?, list_id = ?, recipients = ?,
-            sent_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`,
-    args: [html, listId, recipients, id],
+            sent_at = datetime('now'), updated_at = datetime('now') WHERE id = ? AND team_id = ?`,
+    args: [html, listId, recipients, id, await tid()],
   });
 }
 
 export async function deleteNewsletter(id: string) {
   const c = await db();
-  await c.execute({ sql: "DELETE FROM newsletters WHERE id = ?", args: [id] });
+  await c.execute({ sql: "DELETE FROM newsletters WHERE id = ? AND team_id = ?", args: [id, await tid()] });
 }
 
 export async function duplicateNewsletter(id: string) {
@@ -489,6 +777,7 @@ export async function checkDb(): Promise<{ ok: true } | { ok: false; error: stri
 
 export async function insertUsage(e: {
   editionId: string | null;
+  teamId: string | null;
   provider: string;
   kind: string;
   model?: string;
@@ -498,9 +787,9 @@ export async function insertUsage(e: {
 }) {
   const c = await db();
   await c.execute({
-    sql: `INSERT INTO usage_events (edition_id, provider, kind, model, units, unit_label, cost_usd)
-          VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    args: [e.editionId, e.provider, e.kind, e.model ?? null, e.units, e.unitLabel, e.costUsd],
+    sql: `INSERT INTO usage_events (edition_id, team_id, provider, kind, model, units, unit_label, cost_usd)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [e.editionId, e.teamId, e.provider, e.kind, e.model ?? null, e.units, e.unitLabel, e.costUsd],
   });
 }
 
@@ -548,8 +837,8 @@ const GROUPED = `SELECT provider, kind, model, unit_label, COUNT(*) AS calls, SU
 export async function usageForEdition(editionId: string): Promise<UsageReport> {
   const c = await db();
   const r = await c.execute({
-    sql: `${GROUPED} WHERE edition_id = ? GROUP BY provider, kind, model, unit_label ORDER BY cost DESC`,
-    args: [editionId],
+    sql: `${GROUPED} WHERE edition_id = ? AND team_id = ? GROUP BY provider, kind, model, unit_label ORDER BY cost DESC`,
+    args: [editionId, await tid()],
   });
   return toReport(r.rows as unknown as Record<string, unknown>[]);
 }
@@ -557,9 +846,10 @@ export async function usageForEdition(editionId: string): Promise<UsageReport> {
 /** Spend since the first of this month (UTC). */
 export async function usageThisMonth(): Promise<UsageReport> {
   const c = await db();
-  const r = await c.execute(
-    `${GROUPED} WHERE created_at >= strftime('%Y-%m-01 00:00:00', 'now') GROUP BY provider, kind, model, unit_label ORDER BY cost DESC`,
-  );
+  const r = await c.execute({
+    sql: `${GROUPED} WHERE team_id = ? AND created_at >= ${MONTH_START} GROUP BY provider, kind, model, unit_label ORDER BY cost DESC`,
+    args: [await tid()],
+  });
   return toReport(r.rows as unknown as Record<string, unknown>[]);
 }
 
@@ -585,6 +875,9 @@ export interface ScheduleRow {
   last_message: string | null;
   last_newsletter_id: string | null;
   running_since: string | null;
+  team_id: string;
+  /** Who set it up: gets the editor's copy and problem notes. */
+  editor_email: string | null;
   /** Addresses on this schedule that used its unsubscribe link (filled by listSchedules). */
   optedOut?: string[];
 }
@@ -603,13 +896,20 @@ function toSchedule(x: Record<string, unknown>): ScheduleRow {
     last_message: x.last_message == null ? null : String(x.last_message),
     last_newsletter_id: x.last_newsletter_id == null ? null : String(x.last_newsletter_id),
     running_since: x.running_since == null ? null : String(x.running_since),
+    team_id: String(x.team_id ?? "solo"),
+    editor_email: x.editor_email == null ? null : String(x.editor_email),
   };
 }
 
 export async function listSchedules(): Promise<ScheduleRow[]> {
   const c = await db();
-  const r = await c.execute("SELECT * FROM schedules ORDER BY created_at");
-  const out = await c.execute("SELECT schedule_id, email FROM schedule_recipients WHERE unsubscribed_at IS NOT NULL");
+  const team = await tid();
+  const r = await c.execute({ sql: "SELECT * FROM schedules WHERE team_id = ? ORDER BY created_at", args: [team] });
+  const out = await c.execute({
+    sql: `SELECT schedule_id, email FROM schedule_recipients WHERE unsubscribed_at IS NOT NULL
+          AND schedule_id IN (SELECT id FROM schedules WHERE team_id = ?)`,
+    args: [team],
+  });
   return r.rows.map((x) => {
     const row = toSchedule(x as unknown as Record<string, unknown>);
     row.optedOut = out.rows.filter((o) => String(o.schedule_id) === row.id).map((o) => String(o.email));
@@ -648,7 +948,15 @@ export async function scheduleOptOuts(scheduleId: string) {
   return r.rows.map((x) => String(x.email));
 }
 
+/** One of the signed-in team's schedules. */
 export async function getSchedule(id: string) {
+  const c = await db();
+  const r = await c.execute({ sql: "SELECT * FROM schedules WHERE id = ? AND team_id = ?", args: [id, await tid()] });
+  return r.rows[0] ? toSchedule(r.rows[0] as unknown as Record<string, unknown>) : null;
+}
+
+/** For the scheduler only (it runs every team's schedules). */
+export async function getScheduleForRun(id: string) {
   const c = await db();
   const r = await c.execute({ sql: "SELECT * FROM schedules WHERE id = ?", args: [id] });
   return r.rows[0] ? toSchedule(r.rows[0] as unknown as Record<string, unknown>) : null;
@@ -662,24 +970,27 @@ export async function saveSchedule(s: {
   recipient: string;
   enabled: boolean;
   next_run_at: string | null;
+  editor_email?: string | null;
 }) {
   const c = await db();
   const id = s.id || randomUUID();
-  await c.execute({
-    sql: `INSERT INTO schedules (id, name, recipe, cadence, recipient, enabled, next_run_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
+  const r = await c.execute({
+    sql: `INSERT INTO schedules (id, team_id, name, recipe, cadence, recipient, enabled, next_run_at, editor_email)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (id) DO UPDATE SET name = excluded.name, recipe = excluded.recipe, cadence = excluded.cadence,
             recipient = excluded.recipient, enabled = excluded.enabled, next_run_at = excluded.next_run_at,
-            updated_at = datetime('now')`,
-    args: [id, s.name, JSON.stringify(s.recipe), JSON.stringify(s.cadence), s.recipient, s.enabled ? 1 : 0, s.next_run_at],
+            editor_email = COALESCE(excluded.editor_email, schedules.editor_email), updated_at = datetime('now')
+          WHERE schedules.team_id = excluded.team_id`,
+    args: [id, await tid(), s.name, JSON.stringify(s.recipe), JSON.stringify(s.cadence), s.recipient, s.enabled ? 1 : 0, s.next_run_at, s.editor_email ?? null],
   });
+  if (r.rowsAffected !== 1) throw new Error("That schedule no longer exists.");
   return id;
 }
 
 export async function deleteSchedule(id: string) {
   const c = await db();
-  await c.execute({ sql: "DELETE FROM schedules WHERE id = ?", args: [id] });
-  await c.execute({ sql: "DELETE FROM schedule_recipients WHERE schedule_id = ?", args: [id] });
+  const r = await c.execute({ sql: "DELETE FROM schedules WHERE id = ? AND team_id = ?", args: [id, await tid()] });
+  if (r.rowsAffected) await c.execute({ sql: "DELETE FROM schedule_recipients WHERE schedule_id = ?", args: [id] });
 }
 
 /** A run counts as stuck (and can be retried) after this long. */

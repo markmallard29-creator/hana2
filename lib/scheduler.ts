@@ -1,7 +1,8 @@
 import "server-only";
 import { runScheduledEdition } from "./autorun";
 import { nextRun } from "./cadence";
-import { claimSchedule, dueScheduleIds, finishScheduleRun, getSchedule } from "./db";
+import { SOLO_TEAM, withLimit, withTeam } from "./context";
+import { claimSchedule, dueScheduleIds, finishScheduleRun, getScheduleForRun, getTeamRow, upsertTeam } from "./db";
 
 /**
  * Runs schedules. Each run is claimed atomically first, so overlapping ticks, a "Run now"
@@ -15,9 +16,15 @@ let ticking = false;
 async function runOne(id: string, dueOnly: boolean) {
   const now = new Date();
   if (!(await claimSchedule(id, now.toISOString(), dueOnly))) return null;
-  const sch = await getSchedule(id);
+  const sch = await getScheduleForRun(id);
   if (!sch) return null;
-  const result = await runScheduledEdition(sch);
+  // Act as the schedule's team for the whole run.
+  const row =
+    (await getTeamRow(sch.team_id)) ??
+    (sch.team_id === SOLO_TEAM ? await upsertTeam({ id: SOLO_TEAM, name: "HANA", approved: true, house: true }) : null);
+  const result = row
+    ? await withTeam(withLimit(row), sch.editor_email ?? "", () => runScheduledEdition(sch))
+    : { status: "failed" as const, message: "This schedule's team no longer exists.", newsletterId: null };
   const ranAt = new Date();
   // Manual runs don't change the regular timetable; scheduled ones move to the next slot.
   const nextRunAt = dueOnly && sch.enabled ? nextRun(sch.cadence, ranAt).toISOString() : null;
@@ -40,9 +47,9 @@ export async function runDueSchedules() {
   }
 }
 
-/** "Run now": starts in the background; returns false if it's already running. */
+/** "Run now" (the caller has checked the schedule is the signed-in team's): starts in the background. */
 export async function runScheduleNow(id: string) {
-  const sch = await getSchedule(id);
+  const sch = await getScheduleForRun(id);
   if (!sch) return false;
   const stuck = sch.running_since && Date.now() - new Date(sch.running_since).getTime() < 20 * 60_000;
   if (stuck) return false;

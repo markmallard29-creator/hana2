@@ -16,5 +16,5 @@ async function handle(req: Request) {
   return ok({ ran });
 }
 
-export const POST = route(handle);
-export const GET = route(handle);
+export const POST = route(handle, { public: true });
+export const GET = route(handle, { public: true });

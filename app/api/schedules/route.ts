@@ -2,6 +2,8 @@ import { fail, ok, route } from "@/lib/api";
 import { nextRun, validCadence, type Cadence } from "@/lib/cadence";
 import { listSchedules, saveSchedule, scheduleOptOuts, type Recipe } from "@/lib/db";
 import { MAX_SCHEDULE_RECIPIENTS, splitEmails } from "@/lib/format";
+import { currentContext } from "@/lib/context";
+import { blockedRecipients, membersOnlyMessage, postalAddressProblem } from "@/lib/team";
 
 export const GET = route(async () => ok({ schedules: await listSchedules() }));
 
@@ -14,6 +16,15 @@ export const POST = route(async (req: Request) => {
   if (to.invalid.length) return fail(`These don't look like email addresses: ${to.invalid.join(", ")}`);
   if (!to.valid.length) return fail("Enter at least one email address to send it to.");
   if (to.valid.length > MAX_SCHEDULE_RECIPIENTS) return fail(`A schedule can email up to ${MAX_SCHEDULE_RECIPIENTS} people. For more, use a list or beehiiv.`);
+  // The person saving it is its editor (editor's copy and problem notes).
+  const ctx = await currentContext();
+  const editor = ctx.userEmail.toLowerCase();
+  const blocked = await blockedRecipients(ctx.team, to.valid, [editor]);
+  if (blocked.length) return fail(membersOnlyMessage(blocked), 403);
+  if (to.valid.some((e) => e !== editor)) {
+    const noAddress = postalAddressProblem(ctx.team);
+    if (noAddress) return fail(noAddress, 400);
+  }
   const s = b.recipe.settings;
   const recipe: Recipe = {
     settings: {
@@ -32,6 +43,7 @@ export const POST = route(async (req: Request) => {
     recipe,
     cadence: b.cadence,
     recipient: to.valid.join(", "),
+    editor_email: editor || null,
     enabled,
     next_run_at: enabled ? nextRun(b.cadence).toISOString() : null,
   });

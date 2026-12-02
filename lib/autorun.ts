@@ -2,11 +2,13 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { Resend } from "resend";
 import { config, demoResearch as demoMode, demoSend } from "./config";
+import { currentTeam } from "./context";
 import { saveDraft, scheduleRecipientTokens, type ScheduleRow } from "./db";
 import { demoArticleFromUrl, demoCompose, demoResearch, demoSummarise } from "./demo";
 import { renderEmail } from "./email";
 import { listEmails, splitEmails } from "./format";
 import { resendEmailUsd } from "./pricing";
+import { allowanceProblem, blockedRecipients, postalAddressProblem, senderFor } from "./team";
 import { articleFromUrl, compose, research, summarise, topUpEngine } from "./research";
 import type { Article, Draft } from "./types";
 import { recordUsage, withEdition } from "./usage";
@@ -17,9 +19,13 @@ import { recordUsage, withEdition } from "./usage";
  * the others), never to a list, and is saved as a draft so it can be edited, copied into beehiiv
  * or sent on from HANA.
  *
- * The editor (TEST_EMAIL, or the first address if that isn't set) gets the copy with the
- * "Open in HANA" banner, plus any "no edition" or failure notes, even when they aren't on the
- * schedule. Everyone else is a reader: a clean edition with an unsubscribe link and
+ * It runs as the schedule's team (the scheduler sets that up): the team's allowance, sender
+ * name, reply-to and postal address apply, and until the team is approved only its members
+ * are emailed.
+ *
+ * The editor (whoever set the schedule up; for older schedules TEST_EMAIL) gets the copy with
+ * the "Open in HANA" banner, plus any "no edition" or failure notes, even when they aren't on
+ * the schedule. Everyone else is a reader: a clean edition with an unsubscribe link and
  * List-Unsubscribe headers, and nothing at all once they've unsubscribed.
  */
 
@@ -45,7 +51,8 @@ async function sendEmails(messages: Message[], subject: string, kind: string) {
     return;
   }
   const resend = new Resend(config.resendKey);
-  const one = (m: Message) => ({ from: config.emailFrom, to: m.to, subject, html: m.html, headers: m.headers, replyTo: config.emailReplyTo || undefined });
+  const { from, replyTo } = senderFor(await currentTeam());
+  const one = (m: Message) => ({ from, to: m.to, subject, html: m.html, headers: m.headers, replyTo });
   const { error } =
     messages.length === 1 ? await resend.emails.send(one(messages[0])) : await resend.batch.send(messages.map(one));
   if (error) throw new Error(`Resend: ${error.message}`);
@@ -97,10 +104,21 @@ export async function runScheduledEdition(sch: ScheduleRow): Promise<RunResult> 
   const s = sch.recipe.settings;
   const settingsUrl = `${config.appUrl}/schedules`;
   const recipients = splitEmails(sch.recipient).valid;
-  const editor = (config.testEmail ? splitEmails(config.testEmail).valid[0] : undefined) ?? recipients[0];
 
   return withEdition(newsletterId, async () => {
+    const team = await currentTeam();
+    const editor =
+      splitEmails(sch.editor_email ?? "").valid[0] ??
+      (team.house && config.testEmail ? splitEmails(config.testEmail).valid[0] : undefined) ??
+      recipients[0];
     try {
+      // 0. Within the team's allowance?
+      const over = await allowanceProblem(team);
+      if (over) {
+        await sendNote(editor, `HANA: no edition this time for "${sch.name}"`, noticeHtml(`No edition this time: ${sch.name}`, over, { href: settingsUrl, text: "Open schedules" }));
+        return { status: "skipped" as const, message: over, newsletterId: null };
+      }
+
       // 1. Research (plus any fixed URLs in the recipe)
       const urls = (s.customUrls || "").split(/[\s,]+/).filter((u) => /^https?:\/\//i.test(u));
       const [found, ...custom] = await Promise.all([
@@ -163,9 +181,13 @@ export async function runScheduledEdition(sch: ScheduleRow): Promise<RunResult> 
         articles: draft.articles,
         themeId: draft.themeId,
         editionLabel: draft.editionLabel,
-        senderAddress: config.senderAddress,
+        senderAddress: senderFor(team).postalAddress,
       };
-      const readers = recipients.filter((r) => r !== editor);
+      // Readers the team may email: members only until it's approved, and only with a postal address.
+      const notAllowed = await blockedRecipients(team, recipients.filter((r) => r !== editor), [editor ?? ""]);
+      const noAddress = postalAddressProblem(team);
+      const held = noAddress ? recipients.filter((r) => r !== editor) : notAllowed;
+      const readers = recipients.filter((r) => r !== editor && !held.includes(r));
       const tokens = await scheduleRecipientTokens(sch.id, readers);
       const messages: Message[] = [];
       if (recipients.includes(editor!)) {
@@ -190,14 +212,18 @@ export async function runScheduledEdition(sch: ScheduleRow): Promise<RunResult> 
           },
         });
       }
+      const heldWhy = held.length ? (noAddress ? "no postal address in Team settings" : "not team members yet; the team isn't approved") : "";
       if (!messages.length) {
-        const msg = `Everyone on this schedule has unsubscribed (${listEmails(optedOut)}), so nothing was sent.`;
+        const msg = optedOut.length
+          ? `Everyone on this schedule has unsubscribed (${listEmails(optedOut)}), so nothing was sent.`
+          : `Nothing was sent: ${listEmails(held)} ${held.length === 1 ? "is" : "are"} held back (${heldWhy}).`;
         return { status: "skipped" as const, message: msg, newsletterId };
       }
       await sendEmails(messages, draft.subject, "scheduled email");
+      const notes = [optedOut.length && `not ${listEmails(optedOut)}: unsubscribed`, held.length && `held back ${listEmails(held)}: ${heldWhy}`].filter(Boolean);
       return {
         status: "sent" as const,
-        message: `Sent ${articles.length} articles to ${listEmails(messages.map((m) => m.to))}${optedOut.length ? ` (not ${listEmails(optedOut)}: unsubscribed)` : ""}`,
+        message: `Sent ${articles.length} articles to ${listEmails(messages.map((m) => m.to))}${notes.length ? ` (${notes.join("; ")})` : ""}`,
         newsletterId,
       };
     } catch (e) {

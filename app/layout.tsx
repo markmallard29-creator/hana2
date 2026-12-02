@@ -1,27 +1,31 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import "./globals.css";
+import { ClerkProvider } from "@clerk/nextjs";
 import { demoResearch, demoSend } from "@/lib/config";
+import { clerkOn, maybeContext, type Ctx } from "@/lib/context";
+import { AccountMenu } from "@/components/AccountMenu";
 
 export const metadata: Metadata = { title: "HANA · Newsletter builder" };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
-  const authOn = !!process.env.APP_PASSWORD;
-  return (
-    <html lang="en-GB">
-      <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />
-        {/* eslint-disable-next-line @next/next/no-page-custom-font */}
-        <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-      </head>
-      <body className="font-sans">
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const passwordOn = !clerkOn && !!process.env.APP_PASSWORD;
+  let ctx: Ctx | null = null;
+  try {
+    ctx = clerkOn ? await maybeContext() : null;
+  } catch {
+    /* database not set up yet: the page itself explains */
+  }
+  const signedIn = !clerkOn || !!ctx;
+  const inner = (
+    <>
         <header className="border-b border-gray-200">
           <div className="mx-auto flex h-16 max-w-[1250px] items-center justify-between px-6">
             <Link href="/" aria-label="HANA home" className="flex items-center">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src="/hana-logo.png" alt="hana." width={316} height={124} className="h-11 w-auto" />
             </Link>
+            {signedIn && (
             <nav className="flex items-center gap-1 text-[15px]">
               <Link href="/" className="rounded-md px-3 py-2 text-gray-600 hover:bg-gray-100 hover:text-gray-900">
                 Dashboard
@@ -35,12 +39,24 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <Link href="/new" className="ml-2 rounded-md bg-brand px-4 py-2 font-medium text-white hover:bg-brand-dark">
                 New newsletter
               </Link>
-              {authOn && (
+              {clerkOn && (
+                <Link href="/team" className="rounded-md px-3 py-2 text-gray-600 hover:bg-gray-100 hover:text-gray-900">
+                  Team
+                </Link>
+              )}
+              {clerkOn && ctx?.isAdmin && (
+                <Link href="/admin" className="rounded-md px-3 py-2 text-gray-600 hover:bg-gray-100 hover:text-gray-900">
+                  Admin
+                </Link>
+              )}
+              {passwordOn && (
                 <form action="/api/logout" method="post">
                   <button className="ml-2 rounded-md px-3 py-2 text-gray-500 hover:bg-gray-100">Sign out</button>
                 </form>
               )}
+              {clerkOn && <AccountMenu />}
             </nav>
+            )}
           </div>
         </header>
         <div className="border-b border-gray-100 bg-brand-light/40">
@@ -62,6 +78,28 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           </div>
         )}
         {children}
+    </>
+  );
+  return (
+    <html lang="en-GB">
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />
+        {/* eslint-disable-next-line @next/next/no-page-custom-font */}
+        <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+      </head>
+      <body className="font-sans">
+        {clerkOn ? (
+          <ClerkProvider
+            signInUrl="/sign-in"
+            signUpUrl="/sign-up"
+            taskUrls={{ "choose-organization": "/session-tasks/choose-organization" }}
+          >
+            {inner}
+          </ClerkProvider>
+        ) : (
+          inner
+        )}
       </body>
     </html>
   );

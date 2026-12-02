@@ -146,3 +146,22 @@ Export each list as CSV and paste it into **Email lists → Add subscribers**. `
 - Single shared password, no per-user accounts.
 - No open or click tracking and no scheduling yet. Resend webhooks and a Vercel cron are the natural next steps.
 - Paywalled sites (FT, some Telegraph) often return only a teaser. These are filtered out as stubs rather than summarised from a teaser.
+
+
+## Accounts and teams
+
+Without Clerk keys HANA is one shared workspace (behind `APP_PASSWORD` if set), as before. With them, people sign up and work in **teams**: everything (newsletters, lists, schedules, unsubscribes, costs) belongs to the active team, and every query is scoped to it (`lib/context.ts`, `lib/db.ts`).
+
+**Turning it on**
+1. Create an application at clerk.com. Sign-in options: **Email address** with **verification code** (not links: corporate email scanners open links), **Google**, **Microsoft**. Turn passwords off.
+2. In Clerk, **Organizations**: enable, **Membership required**. Leave "create first organization automatically" off so new users name their team on HANA's "Set up your team" page.
+3. In Render, add `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` and `ADMIN_EMAILS` (your address), then **Save, rebuild and deploy** (the publishable key is built into the page).
+4. Sign in with your `ADMIN_EMAILS` address. Your first sign-in moves everything from before accounts into your team, which becomes HANA's own approved team: it keeps `EMAIL_FROM`, `SENDER_ADDRESS` and no limits.
+
+A Clerk **development** instance works straight away with Clerk's shared Google and Microsoft credentials (it shows a "development mode" badge). For launch, create the **production** instance: it needs DNS records on your domain and your own Google and Microsoft OAuth apps (Clerk's dashboard walks through both).
+
+**Guardrails for open sign-up** (`lib/team.ts`; change on the Admin page per team)
+- New teams get `FREE_EDITIONS_PER_MONTH` (10) editions a month: a newsletter counts once when it's researched; "find more" and Exa top-ups don't count again. Unapproved teams also stop at `FREE_SPEND_USD_PER_MONTH` ($3) of usage, whatever it went on.
+- Until approved, a team can email only its own members (people who've signed in to it).
+- Other teams send as "Team name via HANA" <the EMAIL_FROM address>, with their reply-to and postal address from Team settings; a postal address is required before they email readers.
+- `/admin` (HANA admins only): every team's editions and spend this month; approve, and set limits. `/setup` is admin-only too. `ADMIN_CONTACT` is the address shown to trial teams for approval requests.
