@@ -1,6 +1,7 @@
 import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
 import { clerkMiddleware } from "@clerk/nextjs/server";
 import { authToken } from "@/lib/auth";
+import { publicHere, publicUrl } from "@/lib/public-url";
 
 /**
  * Sign-in gate.
@@ -33,11 +34,11 @@ const withClerk = clerkMiddleware(async (auth, req) => {
   const api = pathname.startsWith("/api/");
   if (!a.userId) {
     if (api) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
-    return a.redirectToSignIn({ returnBackUrl: req.url });
+    return a.redirectToSignIn({ returnBackUrl: publicHere(req).href });
   }
   if (a.sessionStatus === "pending" && !pathname.startsWith("/session-tasks")) {
     if (api) return NextResponse.json({ error: "Choose or create a team first" }, { status: 401 });
-    return NextResponse.redirect(new URL(TEAM_TASK, req.url));
+    return NextResponse.redirect(publicUrl(req, TEAM_TASK));
   }
 }, { signInUrl: "/sign-in", signUpUrl: "/sign-up" });
 
@@ -53,8 +54,7 @@ async function passwordGate(req: NextRequest) {
   if (pathname.startsWith("/api/")) {
     return NextResponse.json({ error: "Not signed in" }, { status: 401 });
   }
-  const url = req.nextUrl.clone();
-  url.pathname = "/login";
+  const url = publicUrl(req, "/login");
   url.searchParams.set("next", pathname);
   return NextResponse.redirect(url);
 }
