@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { auth } from "@clerk/nextjs/server";
 import { getLists, listNewsletters, SetupError, usageThisMonth } from "@/lib/db";
 import { adminEmails, clerkOn, FREE_EDITIONS, maybeContext } from "@/lib/context";
-import { Landing } from "@/components/Landing";
+import { Landing, siteLinks } from "@/components/Landing";
 import { formatUsd } from "@/lib/format";
 import { NewsletterTable } from "@/components/NewsletterTable";
 
@@ -18,17 +18,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function Dashboard() {
-  if (await signedOut()) {
-    const env = (k: string) => (process.env[k] || "").trim() || null;
-    return (
-      <Landing
-        freeEditions={FREE_EDITIONS()}
-        contactEmail={env("CONTACT_EMAIL") ?? adminEmails()[0] ?? null}
-        privacyUrl={env("PRIVACY_URL")}
-        termsUrl={env("TERMS_URL")}
-      />
-    );
-  }
+  if (await signedOut()) return <Landing freeEditions={FREE_EDITIONS()} links={siteLinks(adminEmails()[0] ?? null)} />;
   // Signed in but no team yet: pick or create one first.
   if (clerkOn && !(await maybeContext())) redirect("/session-tasks/choose-organization");
   let newsletters: Awaited<ReturnType<typeof listNewsletters>>,

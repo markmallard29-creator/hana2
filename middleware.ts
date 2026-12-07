@@ -13,6 +13,7 @@ import { publicHere, publicUrl } from "@/lib/public-url";
  * Public routes: the home page (landing page when signed out, Clerk only), sign-in, unsubscribe, the browser view of sent newsletters, health, cron.
  */
 const PUBLIC = [
+  /^\/about$/,
   /^\/login/,
   /^\/api\/login/,
   /^\/sign-in/,
@@ -52,13 +53,16 @@ const withClerk = clerkMiddleware(async (auth, req) => {
 }, { signInUrl: "/sign-in", signUpUrl: "/sign-up" });
 
 async function passwordGate(req: NextRequest) {
-  const password = process.env.APP_PASSWORD;
-  if (!password) return NextResponse.next();
   const { pathname } = req.nextUrl;
-  if (isPublic(pathname)) return NextResponse.next();
+  const headers = new Headers(req.headers);
+  headers.set("x-hana-path", pathname);
+  const next = () => NextResponse.next({ request: { headers } });
+  const password = process.env.APP_PASSWORD;
+  if (!password) return next();
+  if (isPublic(pathname)) return next();
 
   const cookie = req.cookies.get("hana_auth")?.value;
-  if (cookie && cookie === (await authToken(password))) return NextResponse.next();
+  if (cookie && cookie === (await authToken(password))) return next();
 
   if (pathname.startsWith("/api/")) {
     return NextResponse.json({ error: "Not signed in" }, { status: 401 });
