@@ -1,12 +1,17 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { headers } from "next/headers";
 import "./globals.css";
 import { ClerkProvider } from "@clerk/nextjs";
 import { demoResearch, demoSend } from "@/lib/config";
 import { clerkOn, maybeContext, type Ctx } from "@/lib/context";
 import { AccountMenu } from "@/components/AccountMenu";
 
-export const metadata: Metadata = { title: "HANA · Newsletter builder" };
+export const metadata: Metadata = {
+  title: "HANA · Newsletter builder",
+  description:
+    "HANA finds the week's best journalism on your topic, summarises it in your tone of voice and links readers to the original. Free to start.",
+};
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const passwordOn = !clerkOn && !!process.env.APP_PASSWORD;
@@ -17,7 +22,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     /* database not set up yet: the page itself explains */
   }
   const signedIn = !clerkOn || !!ctx;
-  const inner = (
+  // Signed-out home page: the landing page brings its own header and footer.
+  const landing = clerkOn && !ctx && (await headers()).get("x-hana-path") === "/";
+  const inner = landing ? children : (
     <>
         <header className="border-b border-gray-200">
           <div className="mx-auto flex h-16 max-w-[1250px] items-center justify-between px-6">

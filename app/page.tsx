@@ -1,11 +1,36 @@
 import Link from "next/link";
+import type { Metadata } from "next";
+import { redirect } from "next/navigation";
+import { auth } from "@clerk/nextjs/server";
 import { getLists, listNewsletters, SetupError, usageThisMonth } from "@/lib/db";
+import { adminEmails, clerkOn, FREE_EDITIONS, maybeContext } from "@/lib/context";
+import { Landing } from "@/components/Landing";
 import { formatUsd } from "@/lib/format";
 import { NewsletterTable } from "@/components/NewsletterTable";
 
 export const dynamic = "force-dynamic";
 
+const signedOut = async () => clerkOn && !(await auth()).userId;
+
+export async function generateMetadata(): Promise<Metadata> {
+  if (!(await signedOut())) return {};
+  return { title: "HANA · The week's best journalism, in a newsletter with your name on it" };
+}
+
 export default async function Dashboard() {
+  if (await signedOut()) {
+    const env = (k: string) => (process.env[k] || "").trim() || null;
+    return (
+      <Landing
+        freeEditions={FREE_EDITIONS()}
+        contactEmail={env("CONTACT_EMAIL") ?? adminEmails()[0] ?? null}
+        privacyUrl={env("PRIVACY_URL")}
+        termsUrl={env("TERMS_URL")}
+      />
+    );
+  }
+  // Signed in but no team yet: pick or create one first.
+  if (clerkOn && !(await maybeContext())) redirect("/session-tasks/choose-organization");
   let newsletters: Awaited<ReturnType<typeof listNewsletters>>,
     lists: Awaited<ReturnType<typeof getLists>>,
     month: Awaited<ReturnType<typeof usageThisMonth>>;

@@ -10,7 +10,7 @@ import { publicHere, publicUrl } from "@/lib/public-url";
  * - Without them: the old single-password gate (APP_PASSWORD), or no gate if that's unset.
  * Every API route also checks for a signed-in team itself (lib/api.ts), so this is the
  * navigation layer, not the only lock.
- * Public routes: sign-in, unsubscribe, the browser view of sent newsletters, health, cron.
+ * Public routes: the home page (landing page when signed out, Clerk only), sign-in, unsubscribe, the browser view of sent newsletters, health, cron.
  */
 const PUBLIC = [
   /^\/login/,
@@ -29,7 +29,15 @@ const clerkOn = !!(process.env.CLERK_SECRET_KEY && process.env.NEXT_PUBLIC_CLERK
 
 const withClerk = clerkMiddleware(async (auth, req) => {
   const { pathname } = req.nextUrl;
-  if (isPublic(pathname)) return;
+  // Tell the layout which page this is (it hides the app header on the public home page).
+  const next = () => {
+    const headers = new Headers(req.headers);
+    headers.set("x-hana-path", pathname);
+    return NextResponse.next({ request: { headers } });
+  };
+  // "/" is public: signed-out visitors get the landing page; the page itself sends
+  // signed-in users without a team to choose one.
+  if (isPublic(pathname) || pathname === "/") return next();
   const a = await auth({ treatPendingAsSignedOut: false });
   const api = pathname.startsWith("/api/");
   if (!a.userId) {
@@ -40,6 +48,7 @@ const withClerk = clerkMiddleware(async (auth, req) => {
     if (api) return NextResponse.json({ error: "Choose or create a team first" }, { status: 401 });
     return NextResponse.redirect(publicUrl(req, TEAM_TASK));
   }
+  return next();
 }, { signInUrl: "/sign-in", signUpUrl: "/sign-up" });
 
 async function passwordGate(req: NextRequest) {
