@@ -249,10 +249,9 @@ export function Landing({ freeEditions, links }: { freeEditions: number; links: 
             <p className="m-0 text-sm font-semibold uppercase tracking-[0.08em] text-[#A5B8F3]">Our mission</p>
             <p style={serif} className="m-0 max-w-[900px] text-2xl font-medium leading-[1.4] text-white sm:text-[30px]">
               We believe that quality journalism deserves more than a citation in an AI-generated answer. We want to signpost
-              quality, human-written articles. We want to send traffic to the original artefact. We worry that AI slop will rot
-              your brain.
+              quality, human-written articles. We want to send traffic to the original artefact and celebrate professional,
+              fact-checked writing.
             </p>
-            <p style={serif} className="m-0 text-2xl font-bold leading-[1.4] text-white sm:text-[30px]">Use HANA for a cerebral workout.</p>
           </div>
         </section>
 
