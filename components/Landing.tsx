@@ -83,6 +83,15 @@ export function Landing({ freeEditions, contactEmail, privacyUrl, termsUrl }: {
         precedence="default"
       />
 
+      <aside aria-label="Mission statement" className="bg-gray-900">
+        <p className="mx-auto my-0 max-w-[1200px] px-6 py-3 text-[15px] leading-[1.6] text-gray-200">
+          <strong className="font-semibold text-white">Mission statement:</strong> We believe that quality journalism deserves more
+          than a citation in an AI-generated answer. We want to signpost quality, human-written articles. We want to send traffic
+          to the original artefact. We worry that AI slop will rot your brain. Use Hana to celebrate quality journalism and give
+          your brain a proper workout.
+        </p>
+      </aside>
+
       <header className="border-b border-gray-200">
         <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-4 px-6 py-3.5">
           <Link href="/" aria-label="HANA home" className="flex items-center">
