@@ -70,6 +70,14 @@ const faqs = [
   ["Who makes HANA?", "Mathison AI, an AI consultancy based in Bristol."],
 ];
 
+const team = [
+  ["rhidian", "Rhidian Wynn Davies", "Editor-in-Chief", "Formerly Local Government Chronicle, The Daily Telegraph and The Wall Street Journal."],
+  ["skipworth", "Mark Skipworth", "Oxford Editor", "Formerly The Sunday Times and The Daily Telegraph."],
+  ["chris", "Chris Lloyd", "Adviser", "Previously EVP, Dow Jones Professional Information Business."],
+  ["ed", "Ed Daniels", "Lead, AI and MLOps", ""],
+  ["justin", "Justin Boynton", "Lead, UI and UX", ""],
+];
+
 function Check() {
   return (
     <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2B4FC7" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="mt-px flex-none">
@@ -110,6 +118,7 @@ export function Landing({ freeEditions, contactEmail, privacyUrl, termsUrl }: {
             <a href="#how" className="px-3 py-2.5 text-gray-600 hover:text-gray-900">How it works</a>
             <a href="#who" className="px-3 py-2.5 text-gray-600 hover:text-gray-900">Who it&apos;s for</a>
             <a href="#pricing" className="px-3 py-2.5 text-gray-600 hover:text-gray-900">Pricing</a>
+            <a href="#about" className="px-3 py-2.5 text-gray-600 hover:text-gray-900">About us</a>
             <a href="#faq" className="px-3 py-2.5 text-gray-600 hover:text-gray-900">FAQ</a>
             <Link href="/sign-in" className="ml-2 rounded-lg border border-gray-300 px-3.5 py-2.5 font-medium text-gray-900 hover:bg-gray-50">
               Sign in
@@ -232,6 +241,37 @@ export function Landing({ freeEditions, contactEmail, privacyUrl, termsUrl }: {
                 </div>
               ))}
             </div>
+          </div>
+        </section>
+
+        <section id="about" className="mx-auto max-w-[1200px] scroll-mt-4 px-6 pb-[88px] pt-6">
+          <div className="flex max-w-[680px] flex-col gap-3">
+            <p className={eyebrow}>About us</p>
+            <h2 style={serif} className={h2}>Built by people who know news and AI</h2>
+          </div>
+          <div className="mt-9 flex flex-wrap items-center gap-9 rounded-2xl bg-[#F5F7FD] p-8 sm:p-10">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/team/mark.png" alt="Mark Riley" width={180} height={180} className="h-[180px] w-[180px] flex-none rounded-full bg-white object-cover" />
+            <div className="flex min-w-0 flex-[1_1_420px] flex-col gap-2.5">
+              <h3 style={serif} className="m-0 text-[30px] font-semibold text-gray-900">Mark Riley</h3>
+              <p className="m-0 text-[15px] font-semibold text-brand-dark">Founder and Publisher</p>
+              <p className="m-0 text-[17px] leading-[1.65] text-gray-700">
+                Mark spent eight years in New York as Innovation Lead at Dow Jones, publisher of The Wall Street Journal, where he
+                led the company&apos;s adoption of AI from 2015. Back in the UK since 2021, he founded Mathison AI, an AI consultancy
+                in Bristol, and HANA, to put quality journalism and the people who write it back in front of readers.
+              </p>
+            </div>
+          </div>
+          <div className="mt-6 flex flex-wrap gap-5">
+            {team.map(([img, name, role, bio]) => (
+              <div key={name} className="flex min-w-0 flex-[1_1_200px] flex-col gap-2 rounded-[14px] border border-gray-200 p-6">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={`/team/${img}.png`} alt={name} width={88} height={88} className="mb-1.5 h-[88px] w-[88px] rounded-full object-cover" />
+                <h3 className="m-0 text-[17px] font-semibold text-gray-900">{name}</h3>
+                <p className="m-0 text-sm font-semibold text-brand-dark">{role}</p>
+                {bio && <p className="m-0 text-sm leading-[1.55] text-gray-600">{bio}</p>}
+              </div>
+            ))}
           </div>
         </section>
 
