@@ -43,6 +43,16 @@ const audiences: { title: string; intro: string; points: string[] }[] = [
       "Every edition reviewed by a person before it goes out, unless you schedule it",
     ],
   },
+  {
+    title: "Lecturers and students",
+    intro:
+      "Flag quality articles for your students to read as part of your course, and bring real-world case studies and contemporary writing into the classroom.",
+    points: [
+      "A weekly reading list on your course topic",
+      "Add the articles you've chosen alongside HANA's picks",
+      "Sent to students' inboxes, each story linking to the original",
+    ],
+  },
 ];
 
 const reasons = [
@@ -179,11 +189,11 @@ export function Landing({ freeEditions, contactEmail, privacyUrl, termsUrl }: {
         <section id="who" className="mx-auto max-w-[1200px] scroll-mt-4 px-6 pb-10 pt-16">
           <div className="flex max-w-[680px] flex-col gap-3">
             <p className={eyebrow}>Who it&apos;s for</p>
-            <h2 style={serif} className={h2}>For teams who need to be the best-informed people in the room</h2>
+            <h2 style={serif} className={h2}>For anyone who needs to stay on top of their subject</h2>
           </div>
           <div className="mt-10 flex flex-wrap gap-6">
             {audiences.map((a) => (
-              <div key={a.title} className="flex min-w-0 flex-[1_1_420px] flex-col gap-3.5 rounded-[14px] bg-[#F5F7FD] p-8">
+              <div key={a.title} className="flex min-w-0 flex-[1_1_320px] flex-col gap-3.5 rounded-[14px] bg-[#F5F7FD] p-8">
                 <h3 style={serif} className="m-0 text-[26px] font-semibold text-gray-900">{a.title}</h3>
                 <p className="m-0 text-base leading-[1.6] text-gray-700">{a.intro}</p>
                 <ul className="mt-1 flex list-disc flex-col gap-2 pl-5 text-[15px] leading-[1.5] text-gray-700">
