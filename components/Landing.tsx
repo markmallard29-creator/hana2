@@ -83,12 +83,10 @@ export function Landing({ freeEditions, contactEmail, privacyUrl, termsUrl }: {
         precedence="default"
       />
 
-      <aside aria-label="Mission statement" className="bg-gray-900">
+      <aside aria-label="Our mission" className="bg-gray-900">
         <p className="mx-auto my-0 max-w-[1200px] px-6 py-3 text-[15px] leading-[1.6] text-gray-200">
-          <strong className="font-semibold text-white">Mission statement:</strong> We believe that quality journalism deserves more
-          than a citation in an AI-generated answer. We want to signpost quality, human-written articles. We want to send traffic
-          to the original artefact. We worry that AI slop will rot your brain. Use Hana to celebrate quality journalism and give
-          your brain a proper workout.
+          Quality journalism deserves more than a citation in an AI answer. HANA sends readers to the original.{" "}
+          <a href="#mission" className="font-semibold text-white underline">Read our mission →</a>
         </p>
       </aside>
 
@@ -193,6 +191,18 @@ export function Landing({ freeEditions, contactEmail, privacyUrl, termsUrl }: {
                 </ul>
               </div>
             ))}
+          </div>
+        </section>
+
+        <section id="mission" className="mx-auto max-w-[1200px] scroll-mt-4 px-6 pt-16">
+          <div className="flex flex-col gap-5 rounded-2xl bg-gray-900 px-8 py-12 sm:px-12 sm:py-14">
+            <p className="m-0 text-sm font-semibold uppercase tracking-[0.08em] text-[#A5B8F3]">Our mission</p>
+            <p style={serif} className="m-0 max-w-[900px] text-2xl font-medium leading-[1.4] text-white sm:text-[30px]">
+              We believe that quality journalism deserves more than a citation in an AI-generated answer. We want to signpost
+              quality, human-written articles. We want to send traffic to the original artefact. We worry that AI slop will rot
+              your brain.
+            </p>
+            <p style={serif} className="m-0 text-2xl font-bold leading-[1.4] text-white sm:text-[30px]">Use HANA for a cerebral workout.</p>
           </div>
         </section>
 
