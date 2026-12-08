@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { AnalyticsConsent, CookieSettingsLink } from "@/components/AnalyticsConsent";
 
 /**
  * The signed-out home page (hana.news and app.hana.news). Built from the
@@ -86,19 +87,32 @@ function Check() {
   );
 }
 
-export type SiteLinks = { contactEmail: string | null; privacyUrl: string | null; termsUrl: string | null };
+export type SiteLinks = {
+  contactEmail: string | null;
+  privacyUrl: string | null;
+  termsUrl: string | null;
+  /** GOOGLE_TAG_ID: a Tag Manager (GTM-…) or GA4 (G-…) id; loads only after cookie consent. */
+  googleTagId: string | null;
+};
 
 /** Settings for the public pages' contact, privacy and terms links. */
 export function siteLinks(adminEmail: string | null): SiteLinks {
   const env = (k: string) => (process.env[k] || "").trim() || null;
-  return { contactEmail: env("CONTACT_EMAIL") ?? adminEmail, privacyUrl: env("PRIVACY_URL"), termsUrl: env("TERMS_URL") };
+  const tag = env("GOOGLE_TAG_ID")?.toUpperCase() ?? null;
+  return {
+    contactEmail: env("CONTACT_EMAIL") ?? adminEmail,
+    privacyUrl: env("PRIVACY_URL"),
+    termsUrl: env("TERMS_URL"),
+    googleTagId: tag && /^(GTM|G)-[A-Z0-9]{4,20}$/.test(tag) ? tag : null,
+  };
 }
 
 /** Header, mission band and footer shared by the public pages (home and About us). */
 export function SiteShell({ links, children }: { links: SiteLinks; children: React.ReactNode }) {
-  const { contactEmail, privacyUrl, termsUrl } = links;
+  const { contactEmail, privacyUrl, termsUrl, googleTagId } = links;
   return (
     <div className="min-h-screen bg-white text-[#1A1D24]">
+      {googleTagId && <AnalyticsConsent tagId={googleTagId} privacyUrl={privacyUrl} />}
       {/* React hoists this into <head>. */}
       <link
         rel="stylesheet"
@@ -115,15 +129,15 @@ export function SiteShell({ links, children }: { links: SiteLinks; children: Rea
 
       <header className="border-b border-gray-200">
         <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-4 px-6 py-3.5">
-          <Link href="/" aria-label="HANA home" className="flex items-center">
+          <a href="/" aria-label="HANA home" className="flex items-center">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/hana-logo.png" alt="hana." width={316} height={124} className="h-10 w-auto" />
-          </Link>
+          </a>
           <nav aria-label="Main" className="flex flex-wrap items-center gap-1 text-[15px]">
             <a href="/#how" className="px-3 py-2.5 text-gray-600 hover:text-gray-900">How it works</a>
             <a href="/#who" className="px-3 py-2.5 text-gray-600 hover:text-gray-900">Who it&apos;s for</a>
             <a href="/#pricing" className="px-3 py-2.5 text-gray-600 hover:text-gray-900">Pricing</a>
-            <Link href="/about" className="px-3 py-2.5 text-gray-600 hover:text-gray-900">About us</Link>
+            <a href="/about" className="px-3 py-2.5 text-gray-600 hover:text-gray-900">About us</a>
             <a href="/#faq" className="px-3 py-2.5 text-gray-600 hover:text-gray-900">FAQ</a>
             <Link href="/sign-in" className="ml-2 rounded-lg border border-gray-300 px-3.5 py-2.5 font-medium text-gray-900 hover:bg-gray-50">
               Sign in
@@ -146,10 +160,11 @@ export function SiteShell({ links, children }: { links: SiteLinks; children: Rea
             <span>Celebrating quality journalism · Made by Mathison AI, Bristol</span>
           </div>
           <nav aria-label="Footer" className="flex flex-wrap gap-[18px]">
-            <Link href="/about" className="text-gray-600 underline hover:text-gray-900">About us</Link>
+            <a href="/about" className="text-gray-600 underline hover:text-gray-900">About us</a>
             {privacyUrl && <a href={privacyUrl} className="text-gray-600 underline hover:text-gray-900">Privacy</a>}
             {termsUrl && <a href={termsUrl} className="text-gray-600 underline hover:text-gray-900">Terms</a>}
             {contactEmail && <a href={`mailto:${contactEmail}`} className="text-gray-600 underline hover:text-gray-900">Contact</a>}
+            {googleTagId && <CookieSettingsLink className="text-gray-600 underline hover:text-gray-900" />}
           </nav>
         </div>
       </footer>
