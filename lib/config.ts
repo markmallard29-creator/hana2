@@ -6,7 +6,7 @@ const env = (k: string) => (process.env[k] ?? "").trim();
 export const config = {
   tavilyKey: env("TAVILY_API_KEY"),
   exaKey: env("EXA_API_KEY"),
-  /** "tavily" | "exa". Default: Tavily if its key is set, otherwise Exa. */
+  /** "tavily" | "exa". Default: Exa if its key is set, otherwise Tavily (Mark, 8 Dec 2026). */
   searchProvider: env("SEARCH_PROVIDER").toLowerCase(),
   anthropicKey: env("ANTHROPIC_API_KEY"),
   openaiKey: env("OPENAI_API_KEY"),
@@ -46,10 +46,10 @@ export const searchProviderName: "tavily" | "exa" | null =
     ? "exa"
     : config.searchProvider === "tavily" && config.tavilyKey
       ? "tavily"
-      : config.tavilyKey
-        ? "tavily"
-        : config.exaKey
-          ? "exa"
+      : config.exaKey
+        ? "exa"
+        : config.tavilyKey
+          ? "tavily"
           : null;
 
 /** Use the engine this newsletter asked for if its key is set, else the server default. */
@@ -65,10 +65,10 @@ export const demoResearch = !searchProviderName || !llmProvider;
 export const demoSend = !config.resendKey;
 
 export function searchOptions(): SearchOptions {
-  if (demoResearch) return { available: { tavily: true, exa: true }, default: searchProviderName ?? "tavily", demo: true };
+  if (demoResearch) return { available: { tavily: true, exa: true }, default: searchProviderName ?? "exa", demo: true };
   return {
     available: { tavily: !!config.tavilyKey, exa: !!config.exaKey },
-    default: searchProviderName ?? "tavily",
+    default: searchProviderName ?? "exa",
     demo: false,
   };
 }

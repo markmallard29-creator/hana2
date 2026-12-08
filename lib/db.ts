@@ -189,6 +189,7 @@ async function db() {
         "write",
       )
       .then(() => migrate(c))
+      .then(() => pinScheduleEngines(c))
       .catch((e: Error) => {
         ready = null; // don't cache a failure; retry on the next request
         client = null;
@@ -248,6 +249,25 @@ async function migrate(c: Client) {
   } finally {
     if (fk && rebuildLists) await c.execute("PRAGMA foreign_keys = ON");
   }
+}
+
+/**
+ * Exa became the default engine on 8 Dec 2026 (it was Tavily). Schedules that existed then
+ * and never chose an engine keep Tavily, so a running schedule (and its Exa top-ups) doesn't
+ * change under its readers. Runs once; schedules made later follow the new default.
+ */
+async function pinScheduleEngines(c: Client) {
+  const done = (await c.execute("SELECT value FROM meta WHERE key = 'schedule_engines_pinned'")).rows[0];
+  if (done) return;
+  await c.batch(
+    [
+      `UPDATE schedules SET recipe = json_set(recipe, '$.settings.search', 'tavily')
+         WHERE json_valid(recipe) AND json_type(recipe, '$.settings') = 'object'
+           AND json_extract(recipe, '$.settings.search') IS NULL`,
+      "INSERT OR REPLACE INTO meta (key, value) VALUES ('schedule_engines_pinned', datetime('now'))",
+    ],
+    "write",
+  );
 }
 
 // ---------- Teams ----------

@@ -188,7 +188,7 @@ export const exaProvider: SearchProvider = {
   },
 };
 
-/** Which search engine to use: SEARCH_PROVIDER, else whichever key is set (Tavily first). */
+/** Which search engine to use: SEARCH_PROVIDER, else whichever key is set (Exa first). */
 export const searchProvider: SearchProvider = searchProviderName === "exa" ? exaProvider : tavilyProvider;
 
 export function providerFor(engine: SearchEngine | null): SearchProvider {
