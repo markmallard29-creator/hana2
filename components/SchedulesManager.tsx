@@ -352,7 +352,8 @@ function ScheduleForm({
           <Select id="s-engine" value={s.search ?? search.default} onChange={(e) => setS({ search: e.target.value as "tavily" | "exa" })}>
             {SEARCH_ENGINES.map((e) => (
               <option key={e.id} value={e.id} disabled={!search.available[e.id]}>
-                {e.name}: {e.blurb}
+                {e.name}
+                {e.recommended ? " (recommended)" : ""}: {e.blurb}
                 {!search.available[e.id] ? " (no key set)" : ""}
               </option>
             ))}

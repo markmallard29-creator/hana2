@@ -105,7 +105,12 @@ export function StepTopic({
                     {selected && <span className="h-2 w-2 rounded-full bg-brand" />}
                   </span>
                   <span>
-                    <span className="block text-[17px] font-medium">{e.name}</span>
+                    <span className="flex items-center gap-2 text-[17px] font-medium">
+                      {e.name}
+                      {e.recommended && (
+                        <span className="rounded-full bg-brand-light px-2 py-0.5 text-xs font-semibold text-brand-dark">Recommended</span>
+                      )}
+                    </span>
                     <span className="block text-sm text-gray-500">
                       {available ? e.blurb : `Add ${e.id === "exa" ? "EXA_API_KEY" : "TAVILY_API_KEY"} in Render to enable`}
                     </span>

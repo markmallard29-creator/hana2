@@ -1,7 +1,7 @@
 export type SearchEngine = "tavily" | "exa";
-export const SEARCH_ENGINES: { id: SearchEngine; name: string; blurb: string }[] = [
+export const SEARCH_ENGINES: { id: SearchEngine; name: string; blurb: string; recommended?: boolean }[] = [
+  { id: "exa", name: "Exa", blurb: "Best for features, analysis and long reads", recommended: true },
   { id: "tavily", name: "Tavily", blurb: "Best for this week's news" },
-  { id: "exa", name: "Exa", blurb: "Best for features, analysis and long reads" },
 ];
 
 /** What the server can offer for search, passed to the topic step. */
