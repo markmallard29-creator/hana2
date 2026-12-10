@@ -68,7 +68,7 @@ const faqs = [
   ["Where do the articles come from?", "A live web search on your topic, limited to the region and dates you choose. You can name favourite publications, and add any link you want included."],
   ["Can I use my own email tool?", "Yes. Copy any edition into beehiiv or another tool, or send it from HANA, which handles unsubscribes for you."],
   ["How do I sign in?", "With Google, Microsoft or a code sent to your email address. There's no password to remember."],
-  ["Who makes HANA?", "Mathison AI, an AI consultancy based in Bristol."],
+  ["Who makes HANA?", "HANA News Ltd, part of Mathison AI, an AI consultancy based in Bristol."],
 ];
 
 const team = [
@@ -157,7 +157,7 @@ export function SiteShell({ links, children }: { links: SiteLinks; children: Rea
           <div className="flex flex-wrap items-center gap-3.5">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/hana-logo.png" alt="hana." width={316} height={124} className="h-7 w-auto" />
-            <span>Celebrating quality journalism · Made by Mathison AI, Bristol</span>
+            <span>Celebrating quality journalism · HANA News Ltd, part of Mathison AI</span>
           </div>
           <nav aria-label="Footer" className="flex flex-wrap gap-[18px]">
             <a href="/about" className="text-gray-600 underline hover:text-gray-900">About us</a>
