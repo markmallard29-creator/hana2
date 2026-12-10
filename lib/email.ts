@@ -58,6 +58,14 @@ export function themeById(id: string): Theme {
   return THEMES.find((t) => t.id === id) ?? THEMES[0];
 }
 
+function privacyUrlFor(unsubscribeUrl: string) {
+  try {
+    return `${new URL(unsubscribeUrl).origin}/privacy`;
+  } catch {
+    return "https://app.hana.news/privacy";
+  }
+}
+
 export function renderEmail(e: EmailInput): string {
   const t = themeById(e.themeId);
   const preheader = e.preheader || e.execSummary[0]?.text || e.intro.slice(0, 120);
@@ -70,6 +78,8 @@ export function renderEmail(e: EmailInput): string {
     [
       e.webUrl ? `<a href="${esc(e.webUrl)}" style="color:${MUTED};">View in browser</a>` : "",
       e.unsubscribeUrl ? `<a href="${esc(e.unsubscribeUrl)}" style="color:${MUTED};">Unsubscribe</a>` : "",
+      // Readers' copies also link to HANA's privacy notice, on the same site as the unsubscribe page.
+      e.unsubscribeUrl ? `<a href="${esc(privacyUrlFor(e.unsubscribeUrl))}" style="color:${MUTED};">Privacy</a>` : "",
     ]
       .filter(Boolean)
       .join(" &nbsp;|&nbsp; "),

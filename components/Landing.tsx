@@ -5,8 +5,8 @@ import { AnalyticsConsent, CookieSettingsLink } from "@/components/AnalyticsCons
  * The signed-out home page (hana.news and app.hana.news). Built from the
  * "HANA landing page" design (Claude design canvas, 7 Dec 2026).
  * Contact, privacy and terms links come from settings, so nothing here is a placeholder:
- * CONTACT_EMAIL (else the first ADMIN_EMAILS address), PRIVACY_URL and TERMS_URL (links
- * are hidden until set).
+ * CONTACT_EMAIL (else the first ADMIN_EMAILS address), PRIVACY_URL (else HANA's own /privacy
+ * page) and TERMS_URL (hidden until set).
  */
 
 const serif = { fontFamily: "'Source Serif 4', Georgia, serif" };
@@ -101,7 +101,7 @@ export function siteLinks(adminEmail: string | null): SiteLinks {
   const tag = env("GOOGLE_TAG_ID")?.toUpperCase() ?? null;
   return {
     contactEmail: env("CONTACT_EMAIL") ?? adminEmail,
-    privacyUrl: env("PRIVACY_URL"),
+    privacyUrl: env("PRIVACY_URL") ?? "/privacy",
     termsUrl: env("TERMS_URL"),
     googleTagId: tag && /^(GTM|G)-[A-Z0-9]{4,20}$/.test(tag) ? tag : null,
   };
