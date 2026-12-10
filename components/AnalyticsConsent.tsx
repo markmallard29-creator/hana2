@@ -36,6 +36,25 @@ function save(v: Choice | null) {
   }
 }
 
+/**
+ * Google Analytics' own cookies (_ga, _ga_<id>, and the older _gid/_gat). Google sets them on
+ * the widest domain it can (.hana.news), so each is expired on this host and every parent
+ * domain. Run when a visitor rejects analytics, including someone who had accepted before.
+ */
+function clearGoogleCookies() {
+  const names = document.cookie
+    .split(";")
+    .map((c) => c.split("=")[0].trim())
+    .filter((n) => /^(_ga(_.+)?|_gid|_gat(_.+)?)$/.test(n));
+  if (!names.length) return;
+  const parts = window.location.hostname.split(".");
+  const domains = [""]; // no Domain attribute: a cookie set for this exact host
+  for (let i = 0; i < parts.length - 1; i++) domains.push(`; domain=.${parts.slice(i).join(".")}`);
+  for (const n of names) {
+    for (const d of domains) document.cookie = `${n}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/${d}`;
+  }
+}
+
 let loaded = false;
 function loadGoogleTag(id: string) {
   if (loaded) return;
@@ -70,6 +89,7 @@ export function AnalyticsConsent({ tagId, privacyUrl }: { tagId: string; privacy
     const c = read();
     setChoice(c);
     if (c === "granted") loadGoogleTag(tagId);
+    else if (c === "denied") clearGoogleCookies(); // tidies up after anyone who rejected earlier
     window.hanaOpenCookieSettings = () => setChoice(null);
     return () => {
       delete window.hanaOpenCookieSettings;
@@ -79,9 +99,13 @@ export function AnalyticsConsent({ tagId, privacyUrl }: { tagId: string; privacy
   const decide = (c: Choice) => {
     save(c);
     setChoice(c);
-    if (c === "granted") loadGoogleTag(tagId);
+    if (c === "granted") {
+      loadGoogleTag(tagId);
+      return;
+    }
+    clearGoogleCookies();
     // Withdrawing consent after Google has loaded: reload so it is no longer on the page.
-    else if (loaded) window.location.reload();
+    if (loaded) window.location.reload();
   };
 
   if (choice !== null) return null;

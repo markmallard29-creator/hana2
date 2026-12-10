@@ -183,6 +183,14 @@ async function db() {
             PRIMARY KEY (team_id, user_id)
           )`,
           `CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)`,
+          // Opt-outs that outlive the list or schedule they came from (see suppressOptOuts).
+          `CREATE TABLE IF NOT EXISTS suppressions (
+            team_id TEXT NOT NULL,
+            email TEXT NOT NULL COLLATE NOCASE,
+            source TEXT,
+            unsubscribed_at TEXT NOT NULL,
+            PRIMARY KEY (team_id, email)
+          )`,
           `CREATE INDEX IF NOT EXISTS usage_by_edition ON usage_events (edition_id)`,
           `CREATE INDEX IF NOT EXISTS usage_by_time ON usage_events (created_at)`,
         ],
@@ -506,11 +514,28 @@ async function ownsList(listId: string) {
   return r.rows.length > 0;
 }
 
+/**
+ * Opt-outs must survive deleting the list or schedule they were made on, or removing the
+ * reader from it: otherwise typing the address in again would start emailing someone who
+ * unsubscribed. Before such a delete, each opted-out address is copied into the team's
+ * suppressions, and any list or schedule of that team it is added to later starts out
+ * unsubscribed. Only the address, where it came from and when are kept.
+ */
+const SUPPRESS_LIST_SQL = `INSERT INTO suppressions (team_id, email, source, unsubscribed_at)
+  SELECT l.team_id, s.email, l.name, s.unsubscribed_at FROM subscribers s JOIN lists l ON l.id = s.list_id
+  WHERE s.unsubscribed_at IS NOT NULL AND %WHERE%
+  ON CONFLICT (team_id, email) DO NOTHING`;
+
+/** When this team's reader opted out of a list or schedule that has since been deleted, else null. */
+const SUPPRESSED_AT = (teamSql: string) =>
+  `(SELECT unsubscribed_at FROM suppressions WHERE team_id = ${teamSql} AND email = ?)`;
+
 export async function deleteList(id: string) {
   const c = await db();
   if (!(await ownsList(id))) return;
   await c.batch(
     [
+      { sql: SUPPRESS_LIST_SQL.replace("%WHERE%", "s.list_id = ?"), args: [id] },
       { sql: "DELETE FROM subscribers WHERE list_id = ?", args: [id] },
       { sql: "DELETE FROM lists WHERE id = ?", args: [id] },
     ],
@@ -591,21 +616,32 @@ export async function addSubscribers(listId: string, raw: string) {
       else existing++;
       continue;
     }
-    await c.execute({
-      sql: "INSERT INTO subscribers (id, list_id, email, name, token) VALUES (?, ?, ?, ?, ?)",
-      args: [randomUUID(), listId, s.email, s.name, randomBytes(18).toString("base64url")],
+    const ins = await c.execute({
+      sql: `INSERT INTO subscribers (id, list_id, email, name, token, unsubscribed_at)
+            VALUES (?, ?, ?, ?, ?, ${SUPPRESSED_AT("(SELECT team_id FROM lists WHERE id = ?)")})
+            RETURNING unsubscribed_at`,
+      args: [randomUUID(), listId, s.email, s.name, randomBytes(18).toString("base64url"), listId, s.email],
     });
-    added++;
+    // Opted out of a list or schedule this team has since deleted: kept, but never emailed.
+    if (ins.rows[0]?.unsubscribed_at != null) optedOut.push(s.email);
+    else added++;
   }
   return { added, existing, optedOut, invalid };
 }
 
 export async function removeSubscriber(id: string) {
   const c = await db();
-  await c.execute({
-    sql: "DELETE FROM subscribers WHERE id = ? AND list_id IN (SELECT id FROM lists WHERE team_id = ?)",
-    args: [id, await tid()],
-  });
+  const team = await tid();
+  await c.batch(
+    [
+      { sql: SUPPRESS_LIST_SQL.replace("%WHERE%", "s.id = ? AND l.team_id = ?"), args: [id, team] },
+      {
+        sql: "DELETE FROM subscribers WHERE id = ? AND list_id IN (SELECT id FROM lists WHERE team_id = ?)",
+        args: [id, team],
+      },
+    ],
+    "write",
+  );
 }
 
 /** Looks up a list subscriber's token, or else a scheduled-edition recipient's. */
@@ -932,9 +968,18 @@ export async function listSchedules(): Promise<ScheduleRow[]> {
           AND schedule_id IN (SELECT id FROM schedules WHERE team_id = ?)`,
     args: [team],
   });
+  const suppressed = new Set(
+    (await c.execute({ sql: "SELECT email FROM suppressions WHERE team_id = ?", args: [team] })).rows.map((o) =>
+      String(o.email).toLowerCase(),
+    ),
+  );
   return r.rows.map((x) => {
     const row = toSchedule(x as unknown as Record<string, unknown>);
-    row.optedOut = out.rows.filter((o) => String(o.schedule_id) === row.id).map((o) => String(o.email));
+    const gone = new Set(out.rows.filter((o) => String(o.schedule_id) === row.id).map((o) => String(o.email)));
+    for (const e of row.recipient.split(",").map((v) => v.trim().toLowerCase()).filter(Boolean)) {
+      if (suppressed.has(e)) gone.add(e);
+    }
+    row.optedOut = [...gone];
     return row;
   });
 }
@@ -948,9 +993,10 @@ export async function scheduleRecipientTokens(scheduleId: string, emails: string
   const out = new Map<string, { token: string; unsubscribed: boolean }>();
   for (const email of emails) {
     await c.execute({
-      sql: `INSERT INTO schedule_recipients (schedule_id, email, token) VALUES (?, ?, ?)
+      sql: `INSERT INTO schedule_recipients (schedule_id, email, token, unsubscribed_at)
+            VALUES (?, ?, ?, ${SUPPRESSED_AT("(SELECT team_id FROM schedules WHERE id = ?)")})
             ON CONFLICT (schedule_id, email) DO NOTHING`,
-      args: [scheduleId, email, randomBytes(18).toString("base64url")],
+      args: [scheduleId, email, randomBytes(18).toString("base64url"), scheduleId, email],
     });
     const r = await c.execute({
       sql: "SELECT token, unsubscribed_at FROM schedule_recipients WHERE schedule_id = ? AND email = ?",
@@ -964,8 +1010,9 @@ export async function scheduleRecipientTokens(scheduleId: string, emails: string
 export async function scheduleOptOuts(scheduleId: string) {
   const c = await db();
   const r = await c.execute({
-    sql: "SELECT email FROM schedule_recipients WHERE schedule_id = ? AND unsubscribed_at IS NOT NULL",
-    args: [scheduleId],
+    sql: `SELECT email FROM schedule_recipients WHERE schedule_id = ? AND unsubscribed_at IS NOT NULL
+          UNION SELECT email FROM suppressions WHERE team_id = (SELECT team_id FROM schedules WHERE id = ?)`,
+    args: [scheduleId, scheduleId],
   });
   return r.rows.map((x) => String(x.email));
 }
@@ -1011,8 +1058,24 @@ export async function saveSchedule(s: {
 
 export async function deleteSchedule(id: string) {
   const c = await db();
-  const r = await c.execute({ sql: "DELETE FROM schedules WHERE id = ? AND team_id = ?", args: [id, await tid()] });
-  if (r.rowsAffected) await c.execute({ sql: "DELETE FROM schedule_recipients WHERE schedule_id = ?", args: [id] });
+  const team = await tid();
+  const owned = await c.execute({ sql: "SELECT 1 FROM schedules WHERE id = ? AND team_id = ?", args: [id, team] });
+  if (!owned.rows[0]) return;
+  await c.batch(
+    [
+      {
+        sql: `INSERT INTO suppressions (team_id, email, source, unsubscribed_at)
+              SELECT sc.team_id, r.email, sc.name, r.unsubscribed_at
+              FROM schedule_recipients r JOIN schedules sc ON sc.id = r.schedule_id
+              WHERE r.schedule_id = ? AND r.unsubscribed_at IS NOT NULL
+              ON CONFLICT (team_id, email) DO NOTHING`,
+        args: [id],
+      },
+      { sql: "DELETE FROM schedule_recipients WHERE schedule_id = ?", args: [id] },
+      { sql: "DELETE FROM schedules WHERE id = ? AND team_id = ?", args: [id, team] },
+    ],
+    "write",
+  );
 }
 
 /** A run counts as stuck (and can be retried) after this long. */
