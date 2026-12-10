@@ -3,6 +3,7 @@ import { clerkOn, currentContext } from "@/lib/context";
 import { renameTeam, updateTeamSettings } from "@/lib/db";
 import { allowanceSummary, senderFor } from "@/lib/team";
 import { TeamMembers } from "@/components/TeamMembers";
+import { deleteAccount, deleteTeam, planAccountDeletion, type AccountPlan } from "@/lib/account";
 
 export const dynamic = "force-dynamic";
 
@@ -11,8 +12,8 @@ const clean = (v: FormDataEntryValue | null, max: number) => {
   return s || null;
 };
 
-export default async function TeamPage({ searchParams }: { searchParams: Promise<{ saved?: string; error?: string }> }) {
-  const { saved, error } = await searchParams;
+export default async function TeamPage({ searchParams }: { searchParams: Promise<{ saved?: string; error?: string; del?: string }> }) {
+  const { saved, error, del } = await searchParams;
   let ctx = await currentContext();
 
   // Keep the team's name in step with Clerk (it's renamed there).
@@ -30,6 +31,14 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
   }
   const { team, canManageTeam } = ctx;
   const allowance = await allowanceSummary(team);
+  let plan: AccountPlan | null = null;
+  if (clerkOn && ctx.userId) {
+    try {
+      plan = await planAccountDeletion(ctx.userId);
+    } catch {
+      /* Clerk unreachable: the section says so */
+    }
+  }
   const sender = senderFor(team);
 
   async function save(form: FormData) {
@@ -50,6 +59,29 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
     const { redirect } = await import("next/navigation");
     redirect("/team?saved=1");
   }
+
+  async function removeTeam(form: FormData) {
+    "use server";
+    const { redirect } = await import("next/navigation");
+    const c = await currentContext();
+    if (!c.canManageTeam || c.team.house) throw new Error("Only a team admin can delete this team.");
+    if (String(form.get("confirm") ?? "").trim() !== c.team.name) redirect("/team?del=team-name#delete");
+    await deleteTeam(c.team.id);
+    redirect("/goodbye?what=team");
+  }
+
+  async function removeAccount(form: FormData) {
+    "use server";
+    const { redirect } = await import("next/navigation");
+    const c = await currentContext();
+    if (!c.userId) throw new Error("Not signed in");
+    if (String(form.get("confirm") ?? "").trim().toLowerCase() !== c.userEmail.toLowerCase()) redirect("/team?del=account-email#delete");
+    await deleteAccount(c.userId);
+    redirect("/goodbye?what=account");
+  }
+
+  const danger = "rounded-md border border-red-300 bg-white px-4 py-2 text-[15px] font-medium text-red-700 hover:bg-red-50";
+  const field = "mt-1 block w-full max-w-sm rounded-md border border-gray-300 px-3 py-2";
 
   return (
     <main className="mx-auto max-w-[1000px] px-6 py-12">
@@ -115,6 +147,66 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
         <section className="mt-6">
           <h2 className="mb-3 text-lg font-semibold">Members</h2>
           <TeamMembers />
+        </section>
+      )}
+
+      {clerkOn && (
+        <section id="delete" className="mt-10 rounded-lg border border-red-200 p-6">
+          <h2 className="text-lg font-semibold text-red-800">Delete</h2>
+
+          <div className="mt-4">
+            <h3 className="font-semibold">Delete this team</h3>
+            {team.house ? (
+              <p className="mt-1 text-sm text-gray-600">This is HANA&apos;s own team, so it can&apos;t be deleted here.</p>
+            ) : !canManageTeam ? (
+              <p className="mt-1 text-sm text-gray-600">Only a team admin can delete the team.</p>
+            ) : (
+              <form action={removeTeam} className="mt-1">
+                <p className="text-sm text-gray-600">
+                  Erases {team.name}&apos;s newsletters, email lists, readers, opt-out records and schedules straight away, and removes
+                  every member from the team. Scheduled editions stop. This can&apos;t be undone.
+                </p>
+                <label className="mt-3 block text-sm">
+                  Type the team name, <strong>{team.name}</strong>, to confirm
+                  <input name="confirm" autoComplete="off" className={field} />
+                </label>
+                {del === "team-name" && <p className="mt-2 text-sm text-red-700">That isn&apos;t the team&apos;s name, so nothing was deleted.</p>}
+                <button className={`mt-3 ${danger}`}>Delete {team.name}</button>
+              </form>
+            )}
+          </div>
+
+          <div className="mt-8 border-t border-gray-100 pt-6">
+            <h3 className="font-semibold">Delete your account</h3>
+            {!plan ? (
+              <p className="mt-1 text-sm text-gray-600">Couldn&apos;t check your teams just now. Try again in a minute.</p>
+            ) : plan.blockers.length ? (
+              <ul className="mt-1 list-disc pl-5 text-sm text-gray-600">
+                {plan.blockers.map((b) => <li key={b}>{b}</li>)}
+              </ul>
+            ) : (
+              <form action={removeAccount} className="mt-1">
+                <p className="text-sm text-gray-600">
+                  Deletes your sign-in and removes you from every team.
+                  {plan.teamsToDelete.length > 0 && (
+                    <> You&apos;re the only member of <strong>{plan.teamsToDelete.map((t) => t.name).join(", ")}</strong>, so
+                    {plan.teamsToDelete.length === 1 ? " that team is" : " those teams are"} deleted too, with all their newsletters, lists and schedules.</>
+                  )}
+                  {plan.teamsToLeave.length > 0 && (
+                    <> {plan.teamsToLeave.map((t) => t.name).join(", ")} carr{plan.teamsToLeave.length === 1 ? "ies" : "y"} on without you;
+                    schedules you set up there pass to another member.</>
+                  )}{" "}
+                  This can&apos;t be undone.
+                </p>
+                <label className="mt-3 block text-sm">
+                  Type your email address, <strong>{ctx.userEmail}</strong>, to confirm
+                  <input name="confirm" type="email" autoComplete="off" className={field} />
+                </label>
+                {del === "account-email" && <p className="mt-2 text-sm text-red-700">That isn&apos;t your email address, so nothing was deleted.</p>}
+                <button className={`mt-3 ${danger}`}>Delete my account</button>
+              </form>
+            )}
+          </div>
         </section>
       )}
     </main>

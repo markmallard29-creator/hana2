@@ -24,7 +24,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const signedIn = !clerkOn || !!ctx;
   // Public site pages (signed-out home page, About us) bring their own header and footer.
   const path = (await headers()).get("x-hana-path");
-  const landing = (path === "/" && clerkOn && !ctx) || path === "/about";
+  const landing = (path === "/" && clerkOn && !ctx) || path === "/about" || path === "/goodbye";
   const inner = landing ? children : (
     <>
         <header className="border-b border-gray-200">

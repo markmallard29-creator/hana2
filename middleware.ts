@@ -14,6 +14,7 @@ import { publicHere, publicUrl } from "@/lib/public-url";
  */
 const PUBLIC = [
   /^\/about$/,
+  /^\/goodbye$/,
   /^\/login/,
   /^\/api\/login/,
   /^\/sign-in/,

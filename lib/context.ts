@@ -80,17 +80,27 @@ async function resolve(): Promise<Ctx | null> {
   const { userId, orgId, orgRole } = await auth();
   if (!userId || !orgId) return null;
 
+  // A session can name a user or team deleted moments ago (its token lives about a minute):
+  // treat that as no team rather than failing the page.
+  const gone = (e: unknown) => (e as { status?: number })?.status === 404;
+
   let member = await getMember(orgId, userId);
   if (!member) {
-    const u = await (await clerkClient()).users.getUser(userId);
+    const u = await (await clerkClient()).users.getUser(userId).catch((e) => (gone(e) ? null : Promise.reject(e)));
+    if (!u) return null;
     const e = u.primaryEmailAddress ?? u.emailAddresses[0];
     member = { email: (e?.emailAddress ?? "").toLowerCase(), verified: e?.verification?.status === "verified" };
     await upsertMember(orgId, userId, member.email, member.verified);
   }
   const email = member.email;
+  // Deleting goes through HANA's buttons (lib/account.ts), which erase HANA's data too.
+  void import("./account").then((m) => m.lockClerkSelfDelete(orgId, userId));
   let t = await getTeamRow(orgId);
   if (!t) {
-    const org = await (await clerkClient()).organizations.getOrganization({ organizationId: orgId });
+    const org = await (await clerkClient()).organizations
+      .getOrganization({ organizationId: orgId })
+      .catch((e) => (gone(e) ? null : Promise.reject(e)));
+    if (!org) return null;
     t = await upsertTeam({ id: orgId, name: org.name, approved: false, house: false });
   }
   // Admin needs a verified address: some sign-in providers can present an unproven one.

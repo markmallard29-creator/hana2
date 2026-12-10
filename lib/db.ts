@@ -374,6 +374,55 @@ export async function teamMemberEmails(teamId: string) {
 }
 
 /**
+ * Erases everything a team holds in HANA: email lists and their readers, opt-out records,
+ * newsletters, schedules and their recipients, members and the team's settings. Cost rows
+ * in usage_events stay (they hold no personal data). HANA's own team can't be deleted.
+ */
+export async function deleteTeamData(teamId: string) {
+  const c = await db();
+  const t = await getTeamRow(teamId);
+  if (t?.house || teamId === "solo") throw new Error("HANA's own team can't be deleted.");
+  await c.batch(
+    [
+      "DELETE FROM subscribers WHERE list_id IN (SELECT id FROM lists WHERE team_id = ?)",
+      "DELETE FROM lists WHERE team_id = ?",
+      "DELETE FROM schedule_recipients WHERE schedule_id IN (SELECT id FROM schedules WHERE team_id = ?)",
+      "DELETE FROM schedules WHERE team_id = ?",
+      "DELETE FROM newsletters WHERE team_id = ?",
+      "DELETE FROM suppressions WHERE team_id = ?",
+      "DELETE FROM members WHERE team_id = ?",
+      "DELETE FROM teams WHERE id = ?",
+    ].map((sql) => ({ sql, args: [teamId] })),
+    "write",
+  );
+}
+
+/**
+ * A person deleting their account: removes their membership records. Schedules they edited
+ * in teams that carry on are handed to another member who has signed in (most recently active
+ * first), so the editor's copy and failure notes don't go to a reader instead.
+ */
+export async function forgetMember(userId: string) {
+  const c = await db();
+  const mine = await c.execute({ sql: "SELECT team_id, email FROM members WHERE user_id = ?", args: [userId] });
+  const stmts: { sql: string; args: (string | null)[] }[] = [];
+  for (const m of mine.rows) {
+    const team = String(m.team_id);
+    const other = await c.execute({
+      sql: `SELECT email FROM members WHERE team_id = ? AND user_id != ?
+            ORDER BY verified DESC, last_seen DESC LIMIT 1`,
+      args: [team, userId],
+    });
+    stmts.push({
+      sql: "UPDATE schedules SET editor_email = ? WHERE team_id = ? AND lower(editor_email) = lower(?)",
+      args: [other.rows[0] ? String(other.rows[0].email) : null, team, String(m.email)],
+    });
+  }
+  stmts.push({ sql: "DELETE FROM members WHERE user_id = ?", args: [userId] });
+  await c.batch(stmts, "write");
+}
+
+/**
  * Moves everything from before accounts ("solo") into the owner's team, once. The team
  * becomes the house team and is approved. Returns true if it claimed anything.
  */
