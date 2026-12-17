@@ -4,6 +4,7 @@ import { listSchedules, saveSchedule, scheduleOptOuts, type Recipe } from "@/lib
 import { MAX_SCHEDULE_RECIPIENTS, splitEmails } from "@/lib/format";
 import { currentContext } from "@/lib/context";
 import { blockedRecipients, membersOnlyMessage, postalAddressProblem } from "@/lib/team";
+import { beehiivOn, PUBLICATION_ID } from "@/lib/beehiiv";
 
 export const GET = route(async () => ok({ schedules: await listSchedules() }));
 
@@ -25,6 +26,19 @@ export const POST = route(async (req: Request) => {
     const noAddress = postalAddressProblem(ctx.team);
     if (noAddress) return fail(noAddress, 400);
   }
+  // Sending through beehiiv uses HANA's own beehiiv key, so it's for the house team only.
+  let beehiiv: Recipe["beehiiv"];
+  if (b.recipe.beehiiv) {
+    if (!ctx.team.house) return fail("Sending through beehiiv isn't available for this team.", 403);
+    if (!beehiivOn()) return fail("beehiiv isn't connected yet: set BEEHIIV_API_KEY on the server first.");
+    const publicationId = (b.recipe.beehiiv.publicationId ?? "").trim();
+    const sendTime = b.recipe.beehiiv.sendTime;
+    if (!publicationId) return fail("Enter the beehiiv publication ID, or untick sending to beehiiv.");
+    if (!PUBLICATION_ID.test(publicationId)) return fail("The beehiiv publication ID starts with pub_ (beehiiv: Settings, then API).");
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(sendTime ?? "")) return fail("Choose the time beehiiv should send it.");
+    if (b.cadence.time >= sendTime) return fail(`Run the schedule before beehiiv's send time (${sendTime}): 45 minutes earlier gives HANA time to build the edition.`);
+    beehiiv = { publicationId, sendTime };
+  }
   const s = b.recipe.settings;
   const recipe: Recipe = {
     settings: {
@@ -35,6 +49,7 @@ export const POST = route(async (req: Request) => {
     },
     themeId: b.recipe.themeId || "hana",
     editionLabel: b.recipe.editionLabel || "",
+    ...(beehiiv ? { beehiiv } : {}),
   };
   const enabled = b.enabled !== false;
   const id = await saveSchedule({

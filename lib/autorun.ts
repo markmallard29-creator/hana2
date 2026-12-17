@@ -5,7 +5,9 @@ import { config, demoResearch as demoMode, demoSend } from "./config";
 import { currentTeam } from "./context";
 import { saveDraft, scheduleRecipientTokens, type ScheduleRow } from "./db";
 import { demoArticleFromUrl, demoCompose, demoResearch, demoSummarise } from "./demo";
-import { renderEmail } from "./email";
+import { renderEmail, renderFragment } from "./email";
+import { createPost, sendSlot } from "./beehiiv";
+import { formatRunTime } from "./cadence";
 import { listEmails, splitEmails } from "./format";
 import { resendEmailUsd } from "./pricing";
 import { allowanceProblem, blockedRecipients, postalAddressProblem, senderFor } from "./team";
@@ -27,6 +29,10 @@ import { recordUsage, withEdition } from "./usage";
  * the "Open in HANA" banner, plus any "no edition" or failure notes, even when they aren't on
  * the schedule. Everyone else is a reader: a clean edition with an unsubscribe link and
  * List-Unsubscribe headers, and nothing at all once they've unsubscribed.
+ *
+ * A schedule with beehiiv settings (house team only) also creates a beehiiv post for that
+ * publication's subscribers, set to go out at its send time. "Run now" only makes a beehiiv
+ * draft, so a test never reaches subscribers; neither does a run more than two hours late.
  */
 
 export interface RunResult {
@@ -99,7 +105,7 @@ async function summariseAll(articles: Article[], s: Draft["settings"]) {
   return out.sort((a, b) => order.get(a.id)! - order.get(b.id)!);
 }
 
-export async function runScheduledEdition(sch: ScheduleRow): Promise<RunResult> {
+export async function runScheduledEdition(sch: ScheduleRow, opts: { manual?: boolean } = {}): Promise<RunResult> {
   const newsletterId = randomUUID();
   const s = sch.recipe.settings;
   const settingsUrl = `${config.appUrl}/schedules`;
@@ -173,6 +179,42 @@ export async function runScheduledEdition(sch: ScheduleRow): Promise<RunResult> 
       };
       await saveDraft(draft);
 
+      // 4b. beehiiv: the post that goes to the publication's subscribers. A failure here stops
+      // the run, so the editor's note says so rather than a heads-up for a post that doesn't exist.
+      const bh = sch.recipe.beehiiv;
+      let beehiivDone: { text: string; summary: string } | null = null;
+      if (bh) {
+        if (!team.house) throw new Error("Sending through beehiiv is only available to the house team");
+        const slot = opts.manual ? { at: null, late: false } : sendSlot(bh.sendTime, sch.cadence.tz);
+        const asDraft = !!opts.manual || slot.late;
+        const post = await createPost({
+          publicationId: bh.publicationId,
+          title: draft.title,
+          subtitle: draft.execSummary.slice(0, 3).map((x) => x.heading).join(" · "),
+          html: renderFragment({
+            title: draft.title,
+            intro: draft.intro,
+            execSummary: draft.execSummary,
+            articles: draft.articles,
+            themeId: draft.themeId,
+            editionLabel: draft.editionLabel,
+          }),
+          subject: draft.subject,
+          previewText: draft.execSummary[0]?.text || draft.intro.slice(0, 150),
+          status: asDraft ? "draft" : "confirmed",
+          sendAt: slot.at,
+        });
+        const at = slot.at ? formatRunTime(slot.at.toISOString(), sch.cadence.tz).split(", ").pop() : null;
+        beehiivDone = opts.manual
+          ? { summary: "saved as a draft in beehiiv (Run now never sends to subscribers)", text: "Test run: saved as a draft in beehiiv, not sent to subscribers. Open beehiiv to look at it:" }
+          : slot.late
+            ? { summary: `saved as a draft in beehiiv: it ran too late for the ${bh.sendTime} send`, text: `This ran too late for the ${bh.sendTime} send, so it's a draft in beehiiv. Send it from beehiiv if it's still useful:` }
+            : at
+              ? { summary: `scheduled in beehiiv for ${at}`, text: `Goes to subscribers through beehiiv at ${at}. To stop it, unschedule the post in beehiiv before then:` }
+              : { summary: "sent through beehiiv straight away (it ran late)", text: "This ran a little late, so beehiiv is sending it to subscribers now:" };
+        console.log(`[schedule ${sch.id}] beehiiv post ${post.id}: ${beehiivDone.summary}`);
+      }
+
       // 5. Email it: the editor's copy has the banner; readers get a clean copy they can unsubscribe from
       const open = `${config.appUrl}/new?id=${newsletterId}`;
       const base = {
@@ -194,7 +236,12 @@ export async function runScheduledEdition(sch: ScheduleRow): Promise<RunResult> 
       if (recipients.includes(editor!)) {
         messages.push({
           to: editor!,
-          html: renderEmail({ ...base, notice: { text: `Your scheduled HANA edition (${sch.name}). Review, edit or copy it into beehiiv:`, href: open, linkText: "Open in HANA" } }),
+          html: renderEmail({
+            ...base,
+            notice: beehiivDone
+              ? { text: `${sch.name}. ${beehiivDone.text}`, href: "https://app.beehiiv.com/posts", linkText: "Open beehiiv" }
+              : { text: `Your scheduled HANA edition (${sch.name}). Review, edit or copy it into beehiiv:`, href: open, linkText: "Open in HANA" },
+          }),
         });
       }
       const optedOut: string[] = [];
@@ -214,6 +261,9 @@ export async function runScheduledEdition(sch: ScheduleRow): Promise<RunResult> 
         });
       }
       const heldWhy = held.length ? (noAddress ? "no postal address in Team settings" : "not team members yet; the team isn't approved") : "";
+      if (!messages.length && beehiivDone) {
+        return { status: "sent" as const, message: `${articles.length} articles, ${beehiivDone.summary}`, newsletterId };
+      }
       if (!messages.length) {
         const msg = optedOut.length
           ? `Everyone on this schedule has unsubscribed (${listEmails(optedOut)}), so nothing was sent.`
@@ -224,7 +274,7 @@ export async function runScheduledEdition(sch: ScheduleRow): Promise<RunResult> 
       const notes = [optedOut.length && `not ${listEmails(optedOut)}: unsubscribed`, held.length && `held back ${listEmails(held)}: ${heldWhy}`].filter(Boolean);
       return {
         status: "sent" as const,
-        message: `Sent ${articles.length} articles to ${listEmails(messages.map((m) => m.to))}${notes.length ? ` (${notes.join("; ")})` : ""}`,
+        message: `${beehiivDone ? `${articles.length} articles, ${beehiivDone.summary}; emailed` : `Sent ${articles.length} articles to`} ${listEmails(messages.map((m) => m.to))}${notes.length ? ` (${notes.join("; ")})` : ""}`,
         newsletterId,
       };
     } catch (e) {

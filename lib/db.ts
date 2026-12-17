@@ -967,6 +967,11 @@ export interface Recipe {
   settings: Draft["settings"];
   themeId: string;
   editionLabel: string;
+  /**
+   * Send each edition to a beehiiv publication's subscribers at a set time (house team only).
+   * The run itself happens at the schedule's time, which must be earlier.
+   */
+  beehiiv?: { publicationId: string; sendTime: string };
 }
 
 export interface ScheduleRow {
@@ -1163,4 +1168,29 @@ export async function finishScheduleRun(
           WHERE id = ?`,
     args: [r.ranAt, r.status, r.message, r.newsletterId, r.nextRunAt, id],
   });
+}
+
+/**
+ * The latest edition a schedule made, whichever team it belongs to. Only for public pages
+ * that show a configured publication's own schedule (the GeoRisk sign-up page).
+ */
+export async function latestScheduleEdition(scheduleId: string): Promise<{ draft: Draft; createdAt: string } | null> {
+  const c = await db();
+  const r = await c.execute({
+    sql: `SELECT data, created_at FROM newsletters WHERE json_extract(data, '$.scheduleId') = ? ORDER BY created_at DESC LIMIT 1`,
+    args: [scheduleId],
+  });
+  const x = r.rows[0];
+  return x ? { draft: JSON.parse(String(x.data)) as Draft, createdAt: String(x.created_at) } : null;
+}
+
+/** House-team schedules that send to a beehiiv publication (for public pages). */
+export async function schedulesForPublication(publicationId: string): Promise<ScheduleRow[]> {
+  const c = await db();
+  const r = await c.execute({
+    sql: `SELECT s.* FROM schedules s JOIN teams t ON t.id = s.team_id
+          WHERE t.house = 1 AND json_extract(s.recipe, '$.beehiiv.publicationId') = ? ORDER BY s.created_at`,
+    args: [publicationId],
+  });
+  return r.rows.map((x) => toSchedule(x as unknown as Record<string, unknown>));
 }

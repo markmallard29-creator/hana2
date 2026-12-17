@@ -35,11 +35,14 @@ export function SchedulesManager({
   search,
   defaultRecipient,
   seed,
+  beehiiv = false,
 }: {
   initial: ScheduleRow[];
   search: SearchOptions;
   defaultRecipient: string;
   seed: Recipe | null;
+  /** This team may send editions through HANA's beehiiv account (house team, key set). */
+  beehiiv?: boolean;
 }) {
   const [rows, setRows] = useState(initial);
   const [form, setForm] = useState<FormState | null>(seed ? blankForm(seed, defaultRecipient, search) : null);
@@ -84,6 +87,7 @@ export function SchedulesManager({
           setForm={setForm}
           search={search}
           editor={defaultRecipient}
+          beehiiv={beehiiv}
           onCancel={() => setForm(null)}
           onSaved={async (text) => {
             setForm(null);
@@ -125,6 +129,11 @@ export function SchedulesManager({
                     <div className="text-sm text-gray-500">
                       {describeCadence(r.cadence)} · to {r.recipient}
                     </div>
+                    {r.recipe.beehiiv && (
+                      <div className="text-sm font-medium text-amber-800">
+                        Sends to beehiiv subscribers at {r.recipe.beehiiv.sendTime} ({r.recipe.beehiiv.publicationId.slice(0, 12)}…)
+                      </div>
+                    )}
                     {r.optedOut && r.optedOut.length > 0 && (
                       <div className="text-xs text-amber-700">Unsubscribed: {r.optedOut.join(", ")}</div>
                     )}
@@ -175,7 +184,12 @@ export function SchedulesManager({
                         label="Run now (emails you an edition straight away)"
                         disabled={!!r.running_since || busy === r.id}
                         onClick={() =>
-                          act(r.id, () => api(`/api/schedules/${r.id}/run`, {}), `Running "${r.name}" now. It'll email ${listEmails(splitEmails(r.recipient).valid)} in a minute or two.`)
+                          act(
+                            r.id,
+                            () => api(`/api/schedules/${r.id}/run`, {}),
+                            `Running "${r.name}" now. It'll email ${listEmails(splitEmails(r.recipient).valid)} in a minute or two.` +
+                              (r.recipe.beehiiv ? " In beehiiv it only makes a draft: a test run never goes to subscribers." : ""),
+                          )
                         }
                         icon={<Zap className="h-4 w-4" />}
                       />
@@ -220,6 +234,7 @@ function ScheduleForm({
   setForm,
   search,
   editor,
+  beehiiv,
   onCancel,
   onSaved,
 }: {
@@ -227,6 +242,7 @@ function ScheduleForm({
   setForm: (f: FormState) => void;
   search: SearchOptions;
   editor: string;
+  beehiiv: boolean;
   onCancel: () => void;
   onSaved: (msg: string) => void;
 }) {
@@ -243,8 +259,10 @@ function ScheduleForm({
       const r = await api<{ id: string; optedOut?: string[] }>("/api/schedules", form);
       const gone = r.optedOut ?? [];
       const to = splitEmails(form.recipient).valid.filter((e) => !gone.includes(e));
+      const bh = form.recipe.beehiiv?.publicationId ? form.recipe.beehiiv : null;
       onSaved(
         `${form.id ? "Updated" : "Created"} "${form.name || s.topic}": ${describeCadence(form.cadence).toLowerCase()}, emailed to ${listEmails(to) || "nobody"}.` +
+          (bh ? ` Each edition goes to beehiiv subscribers at ${bh.sendTime}.` : "") +
           (gone.length ? ` ${listEmails(gone)} unsubscribed, so won't be sent it.` : ""),
       );
     } catch (e) {
@@ -405,6 +423,10 @@ function ScheduleForm({
         </div>
       </div>
 
+      {(beehiiv || form.recipe.beehiiv) && (
+        <BeehiivSettings form={form} setForm={setForm} available={beehiiv} />
+      )}
+
       {err && (
         <div className="mt-5">
           <Notice tone="error">{err}</Notice>
@@ -423,6 +445,60 @@ function ScheduleForm({
         </Button>
       </div>
     </Card>
+  );
+}
+
+/** Optional: also send each edition to a beehiiv publication's subscribers at a set time. */
+function BeehiivSettings({ form, setForm, available }: { form: FormState; setForm: (f: FormState) => void; available: boolean }) {
+  const bh = form.recipe.beehiiv;
+  const on = !!bh;
+  const set = (p: Partial<NonNullable<Recipe["beehiiv"]>> | null) =>
+    setForm({
+      ...form,
+      recipe: { ...form.recipe, beehiiv: p === null ? undefined : { publicationId: "", sendTime: "07:00", ...bh, ...p } },
+    });
+  const runTooLate = on && bh!.sendTime && form.cadence.time >= bh!.sendTime;
+  return (
+    <div className="mt-6 rounded-lg border border-amber-200 bg-amber-50/60 p-5">
+      <label className="flex items-start gap-3 text-[15px] font-medium">
+        <input type="checkbox" className="mt-1 h-4 w-4" checked={on} disabled={!available && !on} onChange={(e) => set(e.target.checked ? {} : null)} />
+        <span>
+          Send each edition to beehiiv subscribers
+          <span className="block text-sm font-normal text-gray-600">
+            HANA creates the post in your beehiiv publication and schedules it, with no approval step. The people above still get their
+            copy, with a link to beehiiv so you can unschedule it in time. &quot;Run now&quot; only makes a beehiiv draft.
+          </span>
+        </span>
+      </label>
+      {on && (
+        <div className="mt-4 grid gap-5 md:grid-cols-2">
+          <div>
+            <Label htmlFor="s-bh-pub" className="text-[15px]">
+              beehiiv publication ID
+            </Label>
+            <Input
+              id="s-bh-pub"
+              placeholder="pub_…"
+              value={bh!.publicationId}
+              onChange={(e) => set({ publicationId: e.target.value.trim() })}
+            />
+            <p className="mt-1 text-xs text-gray-500">In beehiiv: Settings, then API. It starts with pub_.</p>
+          </div>
+          <div>
+            <Label htmlFor="s-bh-time" className="text-[15px]">
+              beehiiv sends it at (UK)
+            </Label>
+            <Input id="s-bh-time" type="time" value={bh!.sendTime} onChange={(e) => set({ sendTime: e.target.value })} className="h-[52px]" />
+            <p className={cx("mt-1 text-xs", runTooLate ? "text-red-700" : "text-gray-500")}>
+              {runTooLate
+                ? `The schedule runs at ${form.cadence.time}: set it earlier than ${bh!.sendTime}, ideally 45 minutes before.`
+                : "Set the schedule's own time about 45 minutes earlier, so the edition is ready."}
+            </p>
+          </div>
+        </div>
+      )}
+      {!available && on && <p className="mt-3 text-sm text-red-700">beehiiv isn&apos;t connected (BEEHIIV_API_KEY is not set), so this can&apos;t be saved yet.</p>}
+    </div>
   );
 }
 

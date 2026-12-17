@@ -15,16 +15,18 @@ export const metadata: Metadata = {
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const passwordOn = !clerkOn && !!process.env.APP_PASSWORD;
+  const path = (await headers()).get("x-hana-path");
+  // Newsletter sign-up pages (GeoRisk) stand alone: no accounts, no app header.
+  const site = path === "/georisk";
   let ctx: Ctx | null = null;
   try {
-    ctx = clerkOn ? await maybeContext() : null;
+    ctx = clerkOn && !site ? await maybeContext() : null;
   } catch {
     /* database not set up yet: the page itself explains */
   }
   const signedIn = !clerkOn || !!ctx;
   // Public site pages (signed-out home page, About us) bring their own header and footer.
-  const path = (await headers()).get("x-hana-path");
-  const landing = (path === "/" && clerkOn && !ctx) || path === "/about" || path === "/goodbye" || path === "/privacy";
+  const landing = site || (path === "/" && clerkOn && !ctx) || path === "/about" || path === "/goodbye" || path === "/privacy";
   const inner = landing ? children : (
     <>
         <header className="border-b border-gray-200">
@@ -97,7 +99,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
       </head>
       <body className="font-sans">
-        {clerkOn ? (
+        {clerkOn && !site ? (
           <ClerkProvider
             signInUrl="/sign-in"
             signUpUrl="/sign-up"

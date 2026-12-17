@@ -1,4 +1,5 @@
 import { searchOptions } from "@/lib/config";
+import { beehiivOn } from "@/lib/beehiiv";
 import { currentContext } from "@/lib/context";
 import { getNewsletter, listSchedules, type Recipe } from "@/lib/db";
 import { SchedulesManager } from "@/components/SchedulesManager";
@@ -21,7 +22,7 @@ export default async function SchedulesPage({ searchParams }: { searchParams: Pr
         HANA researches and writes a fresh edition on a timetable and emails it to you. Nothing goes to a list: review it, then
         copy it into beehiiv or send it on from HANA.
       </p>
-      <SchedulesManager initial={schedules} search={searchOptions()} defaultRecipient={ctx.userEmail} seed={seed} />
+      <SchedulesManager initial={schedules} search={searchOptions()} defaultRecipient={ctx.userEmail} seed={seed} beehiiv={ctx.team.house && beehiivOn()} />
     </main>
   );
 }

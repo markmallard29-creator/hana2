@@ -73,6 +73,13 @@ export function zonedToUtc(y: number, m: number, d: number, h: number, mi: numbe
   return new Date(ts);
 }
 
+/** A wall-clock time ("HH:MM") on the same calendar day as `now`, in the zone. */
+export function sameDayAt(time: string, tz: string, now: Date = new Date()): Date {
+  const [hh, mm] = time.split(":").map(Number);
+  const p = partsIn(now.getTime(), tz);
+  return zonedToUtc(p.y, p.m, p.d, hh, mm, tz);
+}
+
 /** First run strictly after `after`. */
 export function nextRun(c: Cadence, after: Date = new Date()): Date {
   const [hh, mm] = c.time.split(":").map(Number);

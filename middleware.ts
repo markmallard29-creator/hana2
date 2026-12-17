@@ -2,6 +2,7 @@ import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server
 import { clerkMiddleware } from "@clerk/nextjs/server";
 import { authToken } from "@/lib/auth";
 import { publicHere, publicUrl } from "@/lib/public-url";
+import { siteForHost, type Site } from "@/lib/sites";
 
 /**
  * Sign-in gate.
@@ -10,7 +11,11 @@ import { publicHere, publicUrl } from "@/lib/public-url";
  * - Without them: the old single-password gate (APP_PASSWORD), or no gate if that's unset.
  * Every API route also checks for a signed-in team itself (lib/api.ts), so this is the
  * navigation layer, not the only lock.
- * Public routes: the home page (landing page when signed out, Clerk only), sign-in, unsubscribe, the browser view of sent newsletters, health, cron.
+ * Public routes: the home page (landing page when signed out, Clerk only), sign-in, unsubscribe, the browser view of sent newsletters, health, cron,
+ * and the newsletter sign-up pages (/georisk) with their sign-up endpoint.
+ *
+ * Newsletter sites on their own subdomain (georisk.hana.news) only serve their page and the
+ * sign-up endpoint; any other path there goes to the app's own address.
  */
 const PUBLIC = [
   /^\/about$/,
@@ -25,6 +30,8 @@ const PUBLIC = [
   /^\/unsubscribe\//,
   /^\/api\/unsubscribe/,
   /^\/view\//,
+  /^\/georisk$/,
+  /^\/api\/subscribe$/,
 ];
 const TEAM_TASK = "/session-tasks/choose-organization";
 const isPublic = (p: string) => PUBLIC.some((r) => r.test(p));
@@ -74,7 +81,21 @@ async function passwordGate(req: NextRequest) {
   return NextResponse.redirect(url);
 }
 
+function siteRequest(req: NextRequest, site: Site) {
+  const { pathname, search } = req.nextUrl;
+  if (pathname === "/" || pathname === `/${site.key}`) {
+    const headers = new Headers(req.headers);
+    headers.set("x-hana-path", `/${site.key}`);
+    return NextResponse.rewrite(new URL(`/${site.key}`, req.url), { request: { headers } });
+  }
+  if (pathname === "/api/subscribe") return NextResponse.next();
+  const app = (process.env.APP_URL || "https://app.hana.news").trim().replace(/\/$/, "");
+  return NextResponse.redirect(`${app}${pathname}${search}`);
+}
+
 export default function middleware(req: NextRequest, ev: NextFetchEvent) {
+  const site = siteForHost(req.headers.get("x-forwarded-host") ?? req.headers.get("host"));
+  if (site) return siteRequest(req, site);
   return clerkOn ? withClerk(req, ev) : passwordGate(req);
 }
 

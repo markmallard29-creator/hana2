@@ -23,7 +23,7 @@ async function runOne(id: string, dueOnly: boolean) {
     (await getTeamRow(sch.team_id)) ??
     (sch.team_id === SOLO_TEAM ? await upsertTeam({ id: SOLO_TEAM, name: "HANA", approved: true, house: true }) : null);
   const result = row
-    ? await withTeam(withLimit(row), sch.editor_email ?? "", () => runScheduledEdition(sch))
+    ? await withTeam(withLimit(row), sch.editor_email ?? "", () => runScheduledEdition(sch, { manual: !dueOnly }))
     : { status: "failed" as const, message: "This schedule's team no longer exists.", newsletterId: null };
   const ranAt = new Date();
   // Manual runs don't change the regular timetable; scheduled ones move to the next slot.
