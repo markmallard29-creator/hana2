@@ -1,10 +1,7 @@
 import type { Metadata } from "next";
 import { SignupForm } from "@/components/georisk/SignupForm";
-import { beehiivOn, sentPosts, type PastPost } from "@/lib/beehiiv";
-import { config } from "@/lib/config";
-import { latestScheduleEdition, schedulesForPublication } from "@/lib/db";
-import { siteByKey, sitePublication } from "@/lib/sites";
-import type { Draft } from "@/lib/types";
+import { GeoRiskShell } from "@/components/georisk/Shell";
+import { clip, clock, dayLabel, grotesk, loadGeoRisk, mono, privacyUrl, site } from "@/lib/georisk";
 
 /**
  * GeoRisk sign-up page, served at georisk.hana.news (and app.hana.news/georisk for previewing).
@@ -20,7 +17,6 @@ import type { Draft } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
-const site = siteByKey("georisk")!;
 const STRAPLINE =
   "Subscribe for a daily 7am brief on the latest geopolitical news about threats to the UK, US and Europe: cyber attacks, border incursions, outages and threats to critical infrastructure.";
 
@@ -37,91 +33,20 @@ const STEPS = [
   ["03", "In your inbox at 7am", "One email, every day, ready before the working day starts. Unsubscribe with one click."],
 ];
 
-const mono = { fontFamily: "'IBM Plex Mono', ui-monospace, monospace" };
-const grotesk = { fontFamily: "'Space Grotesk', Inter, sans-serif" };
-
-function clip(s: string, n: number) {
-  const t = s.replace(/\s+/g, " ").trim();
-  if (t.length <= n) return t;
-  const cut = t.slice(0, n);
-  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), n - 20)).replace(/[,;:.\s]+$/, "")}…`;
-}
-
-/** "07:00" → "7am", "07:30" → "7:30am". */
-function clock(t: string) {
-  const [h, m] = t.split(":").map(Number);
-  const h12 = h % 12 || 12;
-  return `${h12}${m ? `:${String(m).padStart(2, "0")}` : ""}${h < 12 ? "am" : "pm"}`;
-}
-
-const dayLabel = (iso: string, withWeekday = false) =>
-  new Date(iso).toLocaleDateString("en-GB", { timeZone: "Europe/London", ...(withWeekday ? { weekday: "long" } : {}), day: "numeric", month: "long", year: "numeric" });
-
-// beehiiv's archive changes once a day: don't ask on every page view.
-let archiveCache: { at: number; posts: PastPost[] } | null = null;
-async function archive(publicationId: string) {
-  if (archiveCache && Date.now() - archiveCache.at < 10 * 60_000) return archiveCache.posts;
-  try {
-    const posts = await sentPosts(publicationId, 3);
-    archiveCache = { at: Date.now(), posts };
-    return posts;
-  } catch (e) {
-    console.warn("[georisk] archive:", (e as Error).message);
-    return archiveCache?.posts ?? [];
-  }
-}
-
-async function load() {
-  const publicationId = sitePublication(site);
-  let edition: { draft: Draft; createdAt: string } | null = null;
-  let sendTime = "07:00";
-  if (publicationId) {
-    try {
-      const sch = (await schedulesForPublication(publicationId))[0];
-      if (sch) {
-        edition = await latestScheduleEdition(sch.id);
-        if (sch.recipe.beehiiv?.sendTime) sendTime = sch.recipe.beehiiv.sendTime;
-      }
-    } catch (e) {
-      console.warn("[georisk] sample edition:", (e as Error).message);
-    }
-  }
-  const posts = publicationId && beehiivOn() ? await archive(publicationId) : [];
-  return { open: !!publicationId && beehiivOn(), edition, posts, sendTime };
-}
-
 export default async function GeoRiskPage() {
-  const { open, edition, posts, sendTime } = await load();
+  const { open, edition, posts, sendTime } = await loadGeoRisk();
   const d = edition?.draft;
   const stories = d?.articles.filter((a) => a.summary).slice(0, 6) ?? [];
   const contents = d?.execSummary.slice(0, 5) ?? [];
   const more = d ? Math.max(0, d.articles.length - contents.length) : 0;
   const archiveHome = posts[0] ? new URL(posts[0].webUrl).origin : null;
-  const privacy = `${config.appUrl}/privacy`;
+  const privacy = privacyUrl();
 
   return (
-    <div className="min-h-screen bg-[#0B1220] text-[#E6EAF1]" style={{ fontFamily: "Inter, system-ui, sans-serif" }}>
-      <link
-        rel="stylesheet"
-        href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap"
-        precedence="default"
-      />
-      <header className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-4 px-8 py-6">
-        <a href="#top" className="flex items-center gap-3 text-[#E6EAF1] no-underline">
-          <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true" fill="none" stroke="#F5A524" strokeWidth="1.6">
-            <circle cx="14" cy="14" r="12" />
-            <circle cx="14" cy="14" r="6.5" />
-            <path d="M14 2v24M2 14h24" />
-            <circle cx="19" cy="9.5" r="1.8" fill="#F5A524" stroke="none" />
-          </svg>
-          <span className="text-[22px] font-bold tracking-[0.06em]" style={grotesk}>
-            GEORISK
-          </span>
-          <span className="text-xs text-[#9AA6B8]" style={mono}>
-            by HANA
-          </span>
-        </a>
-        <nav className="flex flex-wrap items-center gap-5 text-sm">
+    <GeoRiskShell
+      home="#top"
+      nav={
+        <>
           {d && (
             <a href="#samples" className="text-[#C5CEDB] no-underline hover:text-white">
               Sample edition
@@ -130,9 +55,9 @@ export default async function GeoRiskPage() {
           <a href="#signup" className="rounded-md bg-[#F5A524] px-[18px] py-3 font-semibold text-[#0B1220] no-underline hover:bg-[#FFC861]">
             Subscribe for free
           </a>
-        </nav>
-      </header>
-
+        </>
+      }
+    >
       <main>
         <section id="top" className="mx-auto flex max-w-[1200px] flex-wrap items-center gap-14 px-8 pb-[88px] pt-14">
           <div className="flex min-w-0 flex-[1_1_520px] flex-col gap-6">
@@ -305,17 +230,6 @@ export default async function GeoRiskPage() {
         </section>
       </main>
 
-      <footer className="mx-auto flex max-w-[1200px] flex-wrap justify-between gap-4 px-8 py-8 text-[13px] leading-relaxed text-[#9AA6B8]">
-        <span>GeoRisk is produced with HANA and delivered by beehiiv. HANA News Ltd, part of Mathison AI. Sutherland House, Clifton Park, Bristol BS8 3BP.</span>
-        <span className="flex gap-[18px]">
-          <a href={privacy} className="text-[#F5A524] hover:text-[#FFC861]">
-            Privacy
-          </a>
-          <a href={config.appUrl} className="text-[#F5A524] hover:text-[#FFC861]">
-            About HANA
-          </a>
-        </span>
-      </footer>
-    </div>
+    </GeoRiskShell>
   );
 }

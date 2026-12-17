@@ -30,7 +30,7 @@ const PUBLIC = [
   /^\/unsubscribe\//,
   /^\/api\/unsubscribe/,
   /^\/view\//,
-  /^\/georisk$/,
+  /^\/georisk(\/welcome)?$/,
   /^\/api\/subscribe$/,
 ];
 const TEAM_TASK = "/session-tasks/choose-organization";
@@ -83,10 +83,12 @@ async function passwordGate(req: NextRequest) {
 
 function siteRequest(req: NextRequest, site: Site) {
   const { pathname, search } = req.nextUrl;
-  if (pathname === "/" || pathname === `/${site.key}`) {
+  // "/" is the sign-up page, "/welcome" the thank-you page after confirming.
+  const page = pathname === "/" || pathname === `/${site.key}` ? `/${site.key}` : pathname === "/welcome" ? `/${site.key}/welcome` : null;
+  if (page) {
     const headers = new Headers(req.headers);
-    headers.set("x-hana-path", `/${site.key}`);
-    return NextResponse.rewrite(new URL(`/${site.key}`, req.url), { request: { headers } });
+    headers.set("x-hana-path", page);
+    return NextResponse.rewrite(new URL(page, req.url), { request: { headers } });
   }
   if (pathname === "/api/subscribe") return NextResponse.next();
   const app = (process.env.APP_URL || "https://app.hana.news").trim().replace(/\/$/, "");

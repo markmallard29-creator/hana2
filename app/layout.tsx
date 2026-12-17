@@ -17,7 +17,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const passwordOn = !clerkOn && !!process.env.APP_PASSWORD;
   const path = (await headers()).get("x-hana-path");
   // Newsletter sign-up pages (GeoRisk) stand alone: no accounts, no app header.
-  const site = path === "/georisk";
+  const site = path === "/georisk" || path === "/georisk/welcome";
   let ctx: Ctx | null = null;
   try {
     ctx = clerkOn && !site ? await maybeContext() : null;
