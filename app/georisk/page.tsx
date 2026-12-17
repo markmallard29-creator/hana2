@@ -128,7 +128,7 @@ export default async function GeoRiskPage() {
             </a>
           )}
           <a href="#signup" className="rounded-md bg-[#F5A524] px-[18px] py-3 font-semibold text-[#0B1220] no-underline hover:bg-[#FFC861]">
-            Subscribe free
+            Subscribe for free
           </a>
         </nav>
       </header>
@@ -293,7 +293,7 @@ export default async function GeoRiskPage() {
             </h2>
             <p className="m-0 text-[17px] leading-[1.55] text-[#C5CEDB]">One email a day. No spam, no sharing your address.</p>
             <a href="#signup" className="rounded-md bg-[#F5A524] px-7 py-4 text-base font-semibold text-[#0B1220] no-underline hover:bg-[#FFC861]">
-              Subscribe free
+              Subscribe for free
             </a>
             <p className="m-0 text-sm text-[#9AA6B8]">
               Unsubscribe at any time.{" "}
