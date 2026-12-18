@@ -24,7 +24,7 @@ export class BeehiivError extends Error {
   }
 }
 
-async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<{ status: number; data: T }> {
+async function call<T>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<{ status: number; data: T }> {
   const key = beehiivKey();
   if (!key) throw new BeehiivError("beehiiv isn't connected: set BEEHIIV_API_KEY on the server.", 0);
   const res = await fetch(`${API}${path}`, {
@@ -32,6 +32,7 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", Accept: "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
     cache: "no-store",
+    signal,
   });
   const text = await res.text();
   let json: unknown = null;
@@ -131,12 +132,14 @@ export interface PastPost {
 }
 
 /** Posts already sent (scheduled ones still waiting are left out), newest first. */
-export async function sentPosts(publicationId: string, limit = 3): Promise<PastPost[]> {
+export async function sentPosts(publicationId: string, limit = 3, signal?: AbortSignal): Promise<PastPost[]> {
   if (!PUBLICATION_ID.test(publicationId)) return [];
   const q = new URLSearchParams({ status: "confirmed", order_by: "publish_date", direction: "desc", limit: String(Math.min(limit + 5, 20)), hidden_from_feed: "false" });
   const { data } = await call<{ data?: { title?: string; subtitle?: string; web_url?: string; publish_date?: number }[] }>(
     "GET",
     `/publications/${publicationId}/posts?${q}`,
+    undefined,
+    signal,
   );
   const now = Date.now();
   return (data?.data ?? [])

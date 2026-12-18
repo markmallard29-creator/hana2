@@ -30,18 +30,39 @@ export function clock(t: string) {
 export const dayLabel = (iso: string, withWeekday = false) =>
   new Date(iso).toLocaleDateString("en-GB", { timeZone: "Europe/London", ...(withWeekday ? { weekday: "long" } : {}), day: "numeric", month: "long", year: "numeric" });
 
-// beehiiv's archive changes once a day: don't ask on every page view.
-let archiveCache: { at: number; posts: PastPost[] } | null = null;
-async function archive(publicationId: string) {
-  if (archiveCache && Date.now() - archiveCache.at < 10 * 60_000) return archiveCache.posts;
-  try {
-    const posts = await sentPosts(publicationId, 3);
-    archiveCache = { at: Date.now(), posts };
-    return posts;
-  } catch (e) {
-    console.warn("[georisk] archive:", (e as Error).message);
-    return archiveCache?.posts ?? [];
+// beehiiv's archive changes once a day, so don't ask on every page view, and never make a
+// visitor wait on it: an old copy is shown at once while a new one is fetched behind the
+// scenes. With no copy yet (just after a restart) the page waits briefly, then goes without.
+const FRESH_MS = 10 * 60_000;
+const RETRY_MS = 60_000; // after a failure
+const FETCH_TIMEOUT_MS = 10_000;
+const FIRST_WAIT_MS = 1_500;
+let archiveCache: PastPost[] | null = null;
+let nextRefresh = 0;
+let refreshing: Promise<void> | null = null;
+
+function refreshArchive(publicationId: string) {
+  refreshing ??= sentPosts(publicationId, 3, AbortSignal.timeout(FETCH_TIMEOUT_MS))
+    .then((posts) => {
+      archiveCache = posts;
+      nextRefresh = Date.now() + FRESH_MS;
+    })
+    .catch((e) => {
+      console.warn("[georisk] archive:", (e as Error).message);
+      nextRefresh = Date.now() + RETRY_MS;
+    })
+    .finally(() => {
+      refreshing = null;
+    });
+  return refreshing;
+}
+
+async function archive(publicationId: string): Promise<PastPost[]> {
+  if (Date.now() >= nextRefresh) {
+    const done = refreshArchive(publicationId);
+    if (!archiveCache) await Promise.race([done, new Promise((r) => setTimeout(r, FIRST_WAIT_MS))]);
   }
+  return archiveCache ?? [];
 }
 
 export async function loadGeoRisk() {
